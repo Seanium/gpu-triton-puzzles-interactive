@@ -1,588 +1,397 @@
 ---
-title: Triton Puzzle 10：Two Dimensional Convolution 全量精解
+title: Triton Puzzle 10：Two Dimensional Convolution（2D 卷积）
 ---
 
-在 Triton Puzzles 前九题中，所有的访存模式要么是规则的 1D/2D 逐元素映射（P1–P6），要么是沿单一序列维度的分块规约与重缩放（P7–P9）。**Puzzle 10（Two Dimensional Convolution）** 将我们带入计算机视觉与多维信号处理中最核心的算子——**批处理二维卷积（Batched 2D Convolution）**。
+本节实现批处理二维卷积核函数 `conv2d_kernel`：给定形状为 `(4, 8, 8)` 的单通道输入特征图 `x` 与 `(4, 4)` 卷积核 `k`，沿批次轴 `N0` 启动并行 Program，在片上寄存器常驻卷积核的同时，通过三维指针广播与多轴独立越界掩码（`other=0.0`）直接完成隐式零填充滑动窗口卷积，彻底省去参考实现中 `F.pad` 产生的显存重分配与数据搬运。
 
-本题同时引入了三个全新的工程挑战：
-1. **三维张量的展平指针算术**：输入与输出均为形状 `(N0, H, W)` 的 3D 连续张量，需要在 Triton 寄存器中用三维广播构造线性偏移量；
-2. **双维空间滑窗与非对称零填充掩码**：卷积核在 `(H, W)` 平面滑窗时，任意一维越界都必须精准屏蔽并补零，绝不能退化为 1D 线性越界检查；
-3. **循环维度选择与硬件执行模型**：对比「卷积核循环（Kernel Loop）」「输出像素循环（Pixel Loop）」与生产级「Implicit GEMM（隐式矩阵乘）」三种映射方式在合并访存（Coalescing）、寄存器占用与 Tensor Core 利用率上的根本差异。
+## 题目规格、张量布局与原始示意图
 
----
+上游 Notebook（Cell 40）给出批处理 2D 卷积的题面规格：使用单条 Program ID 轴，块宽 `B0` 表示每个 Program 负责处理的批次数（总批次数为 `N0`）；单通道输入图像 `x` 空间尺寸为 `H × W`，卷积核 `k` 尺寸为 `KH × KW`：
 
-## 原题规格与约束
+$$z_{i, j, k} = \sum_{oj, ok} k_{oj,ok} \times x_{i,j + oj, k + ok} \quad \text{for } i = 1 \ldots N_0$$
 
-### 数学定义与边界填充规则
+> **记号消歧与术语说明**：上式沿用上游原题写法，字母 $k$ 同时承担了输出宽坐标（$z_{i,j,k}$）与卷积核张量（$k_{oj,ok}$）两重含义。下文采用 0-based 无歧义记号重写严格规范：批次 $b \in \{0, \dots, N_0 - 1\}$、输出空间坐标 $i \in \{0, \dots, H - 1\}, \; j \in \{0, \dots, W - 1\}$、核内偏移 $o_h \in \{0, \dots, K_H - 1\}, \; o_w \in \{0, \dots, K_W - 1\}$，且定义越界输入严格为零：
+>
+> $$z_{b, i, j} = \sum_{o_h = 0}^{K_H - 1} \sum_{o_w = 0}^{K_W - 1} K_{o_h, o_w} \cdot \tilde{x}_{b, \, i + o_h, \, j + o_w}, \qquad \tilde{x}_{b, r, c} = \begin{cases} x_{b, r, c}, & 0 \le r < H \text{ 且 } 0 \le c < W \\ 0, & \text{其他情形} \end{cases}$$
+>
+> 与 PyTorch `nn.Conv2d` 及 [GPU Puzzle 11：1D Convolution](../gpu-p11-conv1d/) 一致，深度学习框架中的“卷积”在数学上实为**二维互相关**（Cross-Correlation，不翻转卷积核 $K$）；且本题采用**左上角对齐的右下侧单边零填充**（输入下标 $i + o_h \ge 0, \; j + o_w \ge 0$ 永不为负，仅在右边界与底边界发生上界越界）。
 
-原题要求实现单通道（$C_{\text{in}} = C_{\text{out}} = 1$）的批处理二维卷积：输入特征图 $x \in \mathbb{R}^{N_0 \times H \times W}$，二维卷积核 $k \in \mathbb{R}^{K_H \times K_W}$，输出特征图 $z \in \mathbb{R}^{N_0 \times H \times W}$。
+张量形态、内存步长与评测配置汇总如下：
 
-按原题 `triton_puzzles.md` 的数学记法（深度学习惯例中的二维互相关，不翻转卷积核）：
+| 规格项 | 参数值 / 形态 | 行主序步长 / 说明 |
+| :--- | :--- | :--- |
+| **输入特征图 `x`** | `Float32[Tensor, "4 8 8"]` | 形状 `(N0, H, W)`，步长 `(H * W, W, 1) = (64, 8, 1)`，总计 $256$ 个 FP32（$1{,}024\text{ B}$） |
+| **卷积核 `k`** | `Float32[Tensor, "4 4"]` | 形状 `(KH, KW)`，步长 `(KW, 1) = (4, 1)`，总计 $16$ 个 FP32（$64\text{ B}$），所有批次共享 |
+| **输出特征图 `z`** | `Float32[Tensor, "4 8 8"]` | 与 `x` 同形同步长，预分配于全局显存（HBM） |
+| **尺寸参数 `nelem`** | `{"N0": 4, "H": 8, "W": 8, "KH": 4, "KW": 4}` | `N0, H, W` 为运行期标量；`KH, KW` 声明为 `tl.constexpr`（均为 $2^2$） |
+| **分块参数 `B`** | `{"B0": 1}` | 编译期常量 `B0: tl.constexpr = 1`（$2^0$），单 Program 处理 1 个样本批次 |
+| **实际启动网格 `grid`** | `(4, 1, 1)` | $\text{cdiv}(N_0, B_0) = \lceil 4 / 1 \rceil = 4$；未传入 `N1, N2`，第 1、2 轴网格维均为 1 |
+| **单 Program 窗口遍历** | $H \times W = 64$ 个位置 | 对每个输出像素 `(i, j)` 计算 `(KH, KW) = (4, 4)` 感受野加权和 |
+| **正确性判据** | `torch.allclose(z, z_, rtol=1e-3, atol=1e-3)` | 经 `triton-viz` 追踪器校验全部 `tl.load` 与 `tl.store` 零非法越界访问 |
 
-$$z_{b, h, w} = \sum_{kh = 0}^{K_H - 1} \sum_{kw = 0}^{K_W - 1} k_{kh, kw} \cdot x_{b,\, h + kh,\, w + kw}$$
+![Triton Puzzle 10 (Two Dimensional Convolution) 批处理 2D 卷积数据流示意图：左侧浅蓝色网格 x 为带后方批次叠层轮廓的二维输入特征图，正面上排布 4×4 个标有数字 1 的圆角分块（左列实线、右侧三列虚线）；中间浅粉色单块 k 标有数字 1，表示所有滑窗共享同一常驻卷积核；右侧浅绿色网格 z 为与 x 同结构的批处理二维输出特征图](/assets/images/triton/triton_puzzle_10_two_dimensional_convolutio_c41_0.png)
 
-其中 $b \in \{0, \dots, N_0 - 1\}$，$h \in \{0, \dots, H - 1\}$，$w \in \{0, \dots, W - 1\}$，且当任意空间坐标超出输入范围（$h + kh \ge H$ 或 $w + kw \ge W$）时，约定 $x_{b,\, h + kh,\, w + kw} = 0$。
+## 原始起始代码与测试框架
 
-![Triton Puzzle 10 原版块级访存示意图：单个 Program（标号 1）加载卷积核 k，并通过循环滑窗对输入特征图 x 与输出特征图 z 执行分块读写](/assets/images/triton/triton_puzzle_10_two_dimensional_convolutio_c41_0.png)
-
-### 原版 PyTorch 参考规格（Spec）与核函数签名
-
-以下是 `Triton-Puzzles.ipynb` 中的精确参考实现、核函数签名与测试调用：
+以下为上游 `Triton-Puzzles.ipynb`（Cell 42）中 Puzzle 10 的完整起始代码与评测入口：
 
 ```python
-def conv2d_spec(
-    x: Float32[Tensor, "4 8 8"],
-    k: Float32[Tensor, "4 4"],
-) -> Float32[Tensor, "4 8 8"]:
+def conv2d_spec(x: Float32[Tensor, "4 8 8"], k: Float32[Tensor, "4 4"]) -> Float32[Tensor, "4 8 8"]:
     z = torch.zeros(4, 8, 8)
     x = torch.nn.functional.pad(x, (0, 4, 0, 4, 0, 0), value=0.0)
     print(x.shape, k.shape)
     for i in range(8):
         for j in range(8):
-            z[:, i, j] = (k[None, :, :] * x[:, i: i + 4, j: j + 4]).sum(1).sum(1)
+            z[:, i, j] = (k[None, :, :] * x[:, i: i+4, j: j + 4]).sum(1).sum(1)
     return z
 
 
 @triton.jit
-def conv2d_kernel(
-    x_ptr, k_ptr, z_ptr,
-    N0, H, W,
-    KH: tl.constexpr, KW: tl.constexpr, B0: tl.constexpr,
-):
+def conv2d_kernel(x_ptr, k_ptr, z_ptr, N0, H, W, KH: tl.constexpr, KW: tl.constexpr, B0: tl.constexpr):
     pid_0 = tl.program_id(0)
     # TODO: add implementation
     return
 
-test(
-    conv2d_kernel,
-    conv2d_spec,
-    B={"B0": 1},
-    nelem={"N0": 4, "H": 8, "W": 8, "KH": 4, "KW": 4},
+test(conv2d_kernel, conv2d_spec, B={"B0": 1}, nelem={"N0": 4, "H": 8, "W": 8, "KH": 4, "KW": 4})
+```
+
+<div class="intuition-box">
+<div class="box-label">拆解 conv2d_spec 与核函数签名的三处关键约束</div>
+
+1. **`F.pad(x, (0, 4, 0, 4, 0, 0), value=0.0)` 的维度顺序**：PyTorch `F.pad` 的填充元组按**从最后一维向前**成对排列——`(W_left, W_right, H_top, H_bottom, N_left, N_right) = (0, 4, 0, 4, 0, 0)`。填充后 `x` 形状从 `(4, 8, 8)` 膨胀为 `(4, 12, 12)`，仅在右侧和底侧各补 4 行/列 `0.0`。实际上输出坐标最大为 `(7, 7)`，窗口最远触及行 `7 + 3 = 10` 与列 `7 + 3 = 10`，补齐 `KH - 1 = 3` 与 `KW - 1 = 3` 即足够；`conv2d_spec` 补 4 行/列与隐式越界置零在数学上完全等价。
+2. **为什么 `KH, KW, B0` 是 `tl.constexpr`，而 `H, W, N0` 不是**：Triton 要求 `tl.arange(start, end)` 的长度 `end - start` 必须是**编译期已知的 $2$ 的幂次常量**。由于 `H` 和 `W` 是运行期整数变量，核函数内**无法**直接调用 `tl.arange(0, H)` 或 `tl.arange(0, W)`；相反，`tl.arange(0, B0)`、`tl.arange(0, KH)` 与 `tl.arange(0, KW)` 均合法，直接决定了最自然的循环结构是**外层按运行时 `(H, W)` 遍历输出像素，内层用 `(B0, KH, KW)` 向量块一次性加载并归约整个感受野**。
+3. **`test()` 网格推导**：`test()` 仅对 `nelem` 中的 `N0, N1, N2` 计算启动网格。本题 `nelem` 不含 `N1, N2`，因此发射一维网格 `grid = (triton.cdiv(4, 1), 1, 1) = (4, 1, 1)`，4 个 Program 实例（`pid_0 = 0, 1, 2, 3`）并发处理 4 个互不干扰的样本，彻底消除跨 Program 写-写竞态。
+
+</div>
+
+## 硬件执行模型、3D 指针映射与数学推导
+
+### 1. 从 3D 行主序内存布局到广播指针算术
+
+PyTorch 默认以 C-Order（行主序，最末维连续）将三维张量 `x`（形状 `(N0, H, W)`）与二维张量 `k`（形状 `(KH, KW)`）展平为一维线性显存数组。对于任意批号 $b$、空间行号 $r$、空间列号 $c$，其相对于首地址 `x_ptr` 的元素偏移量为：
+
+$$\text{off}_x(b, r, c) = b \cdot (H \cdot W) + r \cdot W + c$$
+
+卷积核与输出张量的线性偏移分别为：
+
+$$\text{off}_k(o_h, o_w) = o_h \cdot K_W + o_w, \qquad \text{off}_z(b, i, j) = b \cdot (H \cdot W) + i \cdot W + j$$
+
+在 Triton 的块级 SPMD 模型中，单个 Program 处理连续的 `B0` 个批次 `b_offs = pid_0 * B0 + tl.arange(0, B0)`（本题 `B0 = 1` 时为长度 1 的张量 `[pid_0]`）。当滑窗锚定在输出像素 `(i, j)` 时，感受野覆盖的输入行坐标向量与列坐标向量分别为：
+
+$$\mathbf{r} = i + \text{arange}(0, K_H) \in \mathbb{Z}^{K_H}, \qquad \mathbf{c} = j + \text{arange}(0, K_W) \in \mathbb{Z}^{K_W}$$
+
+利用 NumPy / Triton 的 `None` 升维广播（参见 [Triton Puzzle 3：Outer Vector Add](../triton-p03-outer-add/) 与 [Triton Puzzle 4：Outer Vector Add Block](../triton-p04-outer-add-block/)），三个一维偏移向量经形状广播 `(B0, 1, 1) + (1, KH, 1) + (1, 1, KW)` 后，一次性生成完整的 `(B0, KH, KW)` 三维指针偏移张量：
+
+```python
+x_offs = (
+    b_offs[:, None, None] * (H * W)   # (B0, 1,  1)  —— 批次基址步长 H * W
+    + in_h[None, :, None] * W         # (1,  KH, 1)  —— 空间行步长 W
+    + in_w[None, None, :]             # (1,  1,  KW) —— 空间列步长 1
 )
 ```
 
-### 启动配置与约束清单
-
-| 配置项 | 精确取值 / 规则 | 硬件与编译器含义 |
-| :--- | :--- | :--- |
-| 输入张量 `x` | `Float32[4, 8, 8]`（C-contiguous 行优先） | 步长（strides）为 `(H * W, W, 1) = (64, 8, 1)` |
-| 卷积核 `k` | `Float32[4, 4]`（C-contiguous 行优先） | 步长为 `(KW, 1) = (4, 1)`，所有 batch 共享同一权重核 |
-| 输出张量 `z` | `Float32[4, 8, 8]` | 与 `x` 同形同 stride，步长为 `(H * W, W, 1)` |
-| 填充方式 | `F.pad(x, (0, 4, 0, 4, 0, 0), value=0.0)` | 仅在 `W` 右侧补 4 列零、`H` 下侧补 4 行零（无左上负索引） |
-| 网格启动 `grid` | `(cdiv(N0, B0), 1, 1) = (4, 1, 1)` | 仅启用第 0 轴 `pid_0`，每个 Program 负责 `B0` 张特征图 |
-| 编译期常量 | `KH: tl.constexpr, KW: tl.constexpr, B0: tl.constexpr` | 仅编译期常量（且为 2 的幂）可传入 `tl.arange(0, ...)` |
-| 运行时标量 | `N0, H, W`（非 `tl.constexpr`） | 不能直接写 `tl.arange(0, H)`！空间分块必须使用显式 `BH, BW`（或 `B1, B2`）编译期常量 |
-
-<div markdown="1" class="intuition-box">
-<div class="box-label">关键观察 · PyTorch F.pad 参数顺序</div>
-
-`torch.nn.functional.pad(x, (0, 4, 0, 4, 0, 0), value=0.0)` 的填充元组是**从最后一个维度向前**两两配对的：
-- `(0, 4)` 作用于最后一维 `W`：左侧补 `0`，右侧补 `4`（宽 $8 \to 12$）；
-- `(0, 4)` 作用于倒数第二维 `H`：上侧补 `0`，下侧补 `4`（高 $8 \to 12$）；
-- `(0, 0)` 作用于第一维 `N0`：批次维不填充。
-
-由于访问的最大空间坐标为 $(H - 1) + (K_H - 1) = H + K_H - 2 = 10 < 12$，且最小坐标为 $0 + 0 = 0 \ge 0$，因此在核函数中**只需检查上界** `(h + kh < H) & (w + kw < W)`，无需下界 `>= 0` 检查。
-
-</div>
-
----
-
-## 3D 展平指针步长与双维越界掩码推导
-
-在 GPU 全局显存（HBM）中，三维张量 `x[N0, H, W]` 按行优先（Row-Major / C-Contiguous）平铺为一维连续字节流：最内层维度 `W` 连续相邻，其次是 `H`，最外层是批次维 `N0`。
-
-<div markdown="1" class="formula-card">
-<div class="box-label">核心推导 · 3D 连续张量线性偏移公式</div>
-
-对于第 $b$ 张特征图上坐标为 $(h + kh,\; w + kw)$ 的像素，其相对于基指针 `x_ptr` 的元素偏移量为：
-
-$$\text{offset}(b,\; h + kh,\; w + kw) = b \cdot (H \cdot W) + (h + kh) \cdot W + (w + kw)$$
-
-其中各维度步长（stride）满足：
-- $\text{stride}_b = H \cdot W$（跨过一整张 $H \times W$ 特征图）；
-- $\text{stride}_h = W$（跨过同一特征图的一整行）；
-- $\text{stride}_w = 1$（同行相邻元素在 HBM 中物理连续，相差 4 字节 FP32）。
-
-在 Triton 中，若当前 Program 处理的批偏移向量为 `b_off`（形状 `(B0,)`），当前空间分块的行、列偏移向量分别为 `h_off`（形状 `(BH,)`）和 `w_off`（形状 `(BW,)`），则通过三次广播即可一次性生成整个 `(B0, BH, BW)` 指针偏移张量：
-
-```python
-x_h = h_off + kh                                  # shape: (BH,)
-x_w = w_off + kw                                  # shape: (BW,)
-x_off = (
-    b_off[:, None, None] * (H * W)                # shape: (B0, 1, 1)
-    + x_h[None, :, None] * W                      # shape: (1, BH, 1)
-    + x_w[None, None, :]                          # shape: (1, 1, BW)
-)                                                 # broadcast -> (B0, BH, BW)
-```
-
-</div>
-
-### 为什么必须使用双维独立掩码 `(h + kh < H) & (w + kw < W)`？
-
-初学者最容易犯的错误是用一维线性总边界 `x_off < N0 * H * W` 替代逐维边界检查。在三维展平寻址下，一维检查会触发两类静默数据污染（不报错、不崩溃，但数值完全错误）：
-
-1. **同行跨行回绕（Row Wrap-Around）**：取 $N_0 = 4, H = 8, W = 8$，当 $b = 0, h = 0, kh = 0, w = 6, kw = 3$ 时，列坐标 $w + kw = 9 \ge W$，按规则应当补零。然而线性偏移为：
-
-$$\text{offset}(0, 0, 9) = 0 \cdot 64 + 0 \cdot 8 + 9 = 9 < 256$$
-
-一维检查放行了这次访问，结果错误地读入了**下一行**的像素 `x[0, 1, 1]`！
-
-2. **跨批次内存串扰（Cross-Batch Bleed）**：当 $b = 0, h = 6, kh = 3, w = 0, kw = 0$ 时，行坐标 $h + kh = 9 \ge H$，应当补零。然而线性偏移为：
-
-$$\text{offset}(0, 9, 0) = 0 \cdot 64 + 9 \cdot 8 + 0 = 72 < 256$$
-
-一维检查放行了这次访问，结果把**下一张样本**的像素 `x[1, 1, 0]` 混入了第 0 张样本的卷积输出！
-
-因此，三维掩码必须对**每一维分别截断**后按位与合并，并在 `tl.load` 中显式指定 `other=0.0`：
-
-$$\text{mask}(b, h + kh, w + kw) = (b < N_0) \;\land\; (h + kh < H) \;\land\; (w + kw < W)$$
+同理，三维布尔掩码张量必须对三个维度**分别独立判定上界**后再取逻辑与（`&`）：
 
 ```python
 x_mask = (
-    (b_off[:, None, None] < N0)
-    & (x_h[None, :, None] < H)
-    & (x_w[None, None, :] < W)
+    (b_offs < N0)[:, None, None]      # 批次有效域：防止 B0 不能整除 N0 时越界
+    & (in_h < H)[None, :, None]       # 行有效域：拦截底边界滑窗溢出
+    & (in_w < W)[None, None, :]       # 列有效域：拦截右边界滑窗溢出
 )
-x_tile = tl.load(x_ptr + x_off, mask=x_mask, other=0.0)
 ```
 
-在下面的交互模拟器中，你可以直观调节有效行列尺寸与 Program Tile，观察每个二维平面切片（固定 $b$ 与 $(kh, kw)$ 偏移后）上线性指针的展开规律与双维掩码的精确截断效果：
+### 2. 数学推导：隐式零填充等价性、跨行卷绕证明与访存量化
 
-<div class="interactive-widget" data-widget="pz-triton-mask"></div>
+<div class="formula-card">
+<div class="box-label">数学推导：掩码隐式零填充等价性、静默卷绕反例与精确访存统计</div>
 
----
+**1. 掩码加载 `other=0.0` 与显式 `F.pad` 的严格代数等价**
 
-## 分步思考提示
+设特征图经右下侧零填充后的张量为 $x^{\text{pad}} \in \mathbb{R}^{N_0 \times (H + K_H) \times (W + K_W)}$，满足：
 
-在展开完整参考代码前，建议先按以下三个问题自己推演核函数结构：
+$$x^{\text{pad}}_{b, r, c} = \mathbb{I}[r < H] \cdot \mathbb{I}[c < W] \cdot x_{b, r, c} \qquad (\forall b \in [0, N_0), \; r \ge 0, \; c \ge 0)$$
 
-{% details 思路提示（先思考再展开） %}
+其中 $\mathbb{I}[\cdot] \in \{0, 1\}$ 为示性函数。在 Triton 中，设三轴联合谓词为 $M_{b, o_h, o_w} = \mathbb{I}[b < N_0] \land \mathbb{I}[i + o_h < H] \land \mathbb{I}[j + o_w < W]$，则 `tl.load(x_ptr + x_offs, mask=x_mask, other=0.0)` 返回的寄存器张量满足：
 
-1. **提示一（如何绕过 `H, W` 非 `tl.constexpr` 的限制）**：
-   观察函数签名 `conv2d_kernel(x_ptr, k_ptr, z_ptr, N0, H, W, KH: tl.constexpr, KW: tl.constexpr, B0: tl.constexpr)`。`H` 和 `W` 是运行时整数，因此不能写 `tl.arange(0, H)`。你可以选择以下两种策略之一：
-   - **策略 A（推荐 · 空间分块 + 卷积核循环）**：在核函数内部定义 2 的幂编译期分块大小 `BH: tl.constexpr = 8`、`BW: tl.constexpr = 8`（类似 `B1, B2`），外层以步长 `BH, BW` 覆盖 `[0, H) × [0, W)`，内层遍历 `for kh in range(KH): for kw in range(KW):` 累加到寄存器块 `acc`（形状 `(B0, BH, BW)`）；
-   - **策略 B（对照 · 输出像素循环）**：外层遍历 `for h in range(H): for w in range(W):`，内层利用 `KH, KW` 本身是 `tl.constexpr`（本题均为 4）的特性，直接加载 `(B0, KH, KW)` 的感受野块并与完整 `k[KH, KW]` 做逐元素乘再两次 `tl.sum`。
+$$X^{\text{win}}_{b, o_h, o_w} = \begin{cases} x_{b, \, i + o_h, \, j + o_w}, & M_{b, o_h, o_w} = 1 \\ 0, & M_{b, o_h, o_w} = 0 \end{cases}$$
 
-2. **提示二（寄存器累加器的生命周期与写回时机）**：
-   在策略 A 中，输出块 `acc = tl.zeros((B0, BH, BW), dtype=tl.float32)` 在进入 `(kh, kw)` 循环前清零一次；在 $K_H \times K_W$ 次循环内部全程驻留在 SM 寄存器文件（Register File）中做乘加 `acc += x_tile * k_val`，**绝不触碰 HBM**；直到整个卷积核扫描完毕，才执行**唯一一次**向量化 `tl.store(z_ptr + z_off, acc, mask=z_mask)`。
+对任意有效批次 $b < N_0$，由于 $i \ge 0, o_h \ge 0 \implies i + o_h \ge 0$ 且 $j \ge 0, o_w \ge 0 \implies j + o_w \ge 0$，恒有 $X^{\text{win}}_{b, o_h, o_w} = x^{\text{pad}}_{b, \, i + o_h, \, j + o_w}$。因此逐元素相乘并沿 $(o_h, o_w)$ 归约求和：
 
-3. **提示三（输出写回掩码与输入加载掩码的区别）**：
-   加载 `x` 时使用的是滑窗后的坐标 `(h_off + kh < H) & (w_off + kw < W)`；写回 `z` 时使用的是输出块自身坐标 `(h_off < H) & (w_off < W)`（以及共同的 `b_off < N0`）。当 `BH > H` 或 `H` 不是 `BH` 的整数倍时，写回掩码防止越界破坏紧邻的内存。
+$$\sum_{o_h = 0}^{K_H - 1} \sum_{o_w = 0}^{K_W - 1} K_{o_h, o_w} \cdot X^{\text{win}}_{b, o_h, o_w} = \sum_{o_h = 0}^{K_H - 1} \sum_{o_w = 0}^{K_W - 1} K_{o_h, o_w} \cdot x^{\text{pad}}_{b, \, i + o_h, \, j + o_w} = z_{b, i, j}$$
 
-{% enddetails %}
+不仅在实数算术下精确等价，在物理存储上还彻底免除了 `conv2d_spec` 创建 `(4, 12, 12)` 填充张量所需的 $576 \times 4 = 2{,}304\text{ B}$ HBM 分配（原张量 `x` 仅 $1{,}024\text{ B}$，显存峰值膨胀了 $2.25\times$）。
 
----
+**2. 为什么一维总偏移检查 `x_offs < N0 * H * W` 必然失效（跨行 / 跨批卷绕证明）**
 
-## 完整参考题解与两种循环架构剖析
+考虑有效批次 $b = 2$、输出像素 $(i, j) = (0, 6)$、核偏移 $(o_h, o_w) = (0, 2)$（此处 $H = W = 8$）：
 
-下面我们给出**完全符合原题签名、零误差通过 `conv2d_spec`** 的两种 Triton 完整实现，并从 GPU 硬件执行层面剖析为何**方案一（卷积核循环）**在真实工程中全面胜出。
+- 真实二维坐标为 $(r, c) = (0, 8)$，因为 $c = 8 \ge W$，该位置位于右边界之外，语义值必须为 $0$。
+- 若仅检查展平后的一维总边界 $\text{off}_x < N_0 H W = 256$：
+  $$\text{off}_x = 2 \times 64 + 0 \times 8 + 8 = 136 < 256$$
+- 偏移 $136$ 实际上等于 $2 \times 64 + 1 \times 8 + 0$，即**同一批次下一行首像素 $x_{2, 1, 0}$ 的合法物理地址**！硬件与 `triton-viz` 均不会触发越界报错，却把下一行像素静默混入当前行卷积和。
+- 同理，在底边界 $(i, j) = (7, 0)$ 处取 $o_h = 1, o_w = 0$，逻辑坐标 $(r, c) = (8, 0)$ 的一维偏移为 $2 \times 64 + 8 \times 8 + 0 = 192 < 256$，恰好卷绕到**下一批次首像素 $x_{3, 0, 0}$**。
 
-{% details 完整参考题解与逐行剖析 %}
+因此，任何多维张量的滑窗访存都**必须**对每一条可能越界的逻辑维度独立施加掩码约束，绝不能坍缩为单一的展平上界比较。
 
-### 方案一（主推荐）：空间分块 + 卷积核循环（`for kh in range(KH): for kw in range(KW):`）
+**3. 精确有效访存槽位与隐式零填充比例推导**
+
+在单个批次的 $H \times W$ 个滑窗位置上，固定行坐标 $i \in \{0, \dots, H - 1\}$，核内有效行偏移 $o_h \in \{0, \dots, K_H - 1\}$ 满足 $i + o_h < H$ 的个数为 $\min(K_H, H - i)$。当 $H \ge K_H$ 时，对其沿 $i = 0 \ldots H - 1$ 求和：
+
+$$\begin{aligned}
+S_H &= \sum_{i=0}^{H-1} \min(K_H, H - i) = \sum_{i=0}^{H - K_H} K_H + \sum_{r=1}^{K_H - 1} r \\
+&= (H - K_H + 1) K_H + \frac{(K_H - 1) K_H}{2} = H \cdot K_H - \frac{K_H(K_H - 1)}{2}
+\end{aligned}$$
+
+同理列方向有效槽位和为 $S_W = W \cdot K_W - \frac{K_W(K_W - 1)}{2}$。由行、列边界条件的笛卡尔积独立性，单个样本在整个卷积过程中：
+
+- **理论窗口槽位总数**：$N_{\text{total}} = H \cdot W \cdot K_H \cdot K_W$
+- **实际触发显存读取的有效槽位数**：$N_{\text{valid}} = S_H \cdot S_W$
+- **由掩码拦截并原地填零的槽位数**：$N_{\text{masked}} = N_{\text{total}} - N_{\text{valid}}$
+
+代入本题参数 $H = W = 8, \; K_H = K_W = 4$：
+
+$$S_H = S_W = 8 \times 4 - \frac{4 \times 3}{2} = 32 - 6 = 26$$
+
+$$N_{\text{total}} = 8 \times 8 \times 4 \times 4 = 1{,}024, \qquad N_{\text{valid}} = 26 \times 26 = 676, \qquad N_{\text{masked}} = 1{,}024 - 676 = 348 \; (33.98\%)$$
+
+单样本有效访存占比精确为 $676 / 1{,}024 = 66.02\%$；每个有效内部像素最多被 $K_H \times K_W = 16$ 个相邻滑窗重复读取。由于单张 `8 × 8` 特征图仅占 $256\text{ B}$（可完全容纳于 2 条 128 B 缓存行内），后续重复读在真实 GPU 上几乎 100% 命中 L1 Data Cache，而卷积核 `k`（$64\text{ B}$）仅在循环外加载 1 次后全程常驻寄存器，实现 $64\times$ 的片上权重复用。
+
+</div>
+
+### 3. 交互实验：2D 指针偏移、双维掩码与跨行卷绕边界观察
+
+使用下方 2D 偏移与掩码模拟器，将 `有效行数 N0` 视为特征图高度 $H$、`有效列数 N1` 视为特征图宽度 $W$，并将 `2 × 4` 分块视为滑动至不同空间位置的 2D 感受野窗口，执行以下 3 组实验：
+
+- **实验 1（定位四类 2D 边界滑窗态）**：设 `有效行数 N0 = 3`、`有效列数 N1 = 5`，依次将 `Program ID` 切换为 `(0, 0)` → `(0, 1)` → `(1, 0)` → `(1, 1)`。观察窗口依次经历**内部全有效**（`8/8 = 100%`）、**右边界列越界**（`2/8 = 25%`）、**底边界行越界**（`4/8 = 50%`）与**右下角双维越界**（`1/8 = 12.5%`）四种状态——与本题 `4 × 4` 卷积窗滑动到 `(0, 0)`、`(0, 6)`、`(6, 0)`、`(6, 6)` 时的隐式零填充掩码形态完全同构。
+- **实验 2（实证跨行静默卷绕陷阱）**：保持 `N0 = 3, N1 = 5`，选中 `Program ID = (0, 1)`，观察第 1 行第 2 格 `(0, 5)` 已被列掩码拦截为 `MASK=0`。若未做列维独立校验，其展平偏移 `0 * 5 + 5 = 5` 恰好等于下一行首像素 `(1, 0)` 的地址 `ptr+5`（切回 `(0, 0)` 即可对照 `(1, 0)` 正是 `ptr+5`），造成无报错的跨行像素串扰。
+- **实验 3（验证行步长由宽度决定）**：设 `Program ID = (0, 0)`、`N0 = 3`，将 `N1` 依次从 `4` 调至 `5`、`6`，紧盯 `(1, 0)` 处的地址依次从 `ptr+4` 跳变为 `ptr+5`、`ptr+6`——直接验证三维偏移 `b * (H * W) + in_h * W + in_w` 中行步长必须严格取特征图宽度 `W`，而非高度 `H` 或核宽 `KW`。
+
+<div data-widget="pz-triton-mask"></div>
+
+### 4. 双轨对照与工业界 2D 卷积架构演进
+
+将本题与 CUDA 线程级的 [GPU Puzzle 11：1D Convolution](../gpu-p11-conv1d/)、Triton 输出平稳分块变体以及生产级 Implicit GEMM 卷积放在同一张架构坐标系下对比，能够清晰看清不同编程抽象层的性能权衡：
+
+| 对比维度 | GPU Puzzle 11（CUDA 1D 卷积） | Triton Puzzle 10 方案一（空间循环 + 核窗口块） | Triton Puzzle 10 方案二（输出分块 + 核循环） | 生产级 Conv2d（Implicit GEMM + Tensor Core） |
+| :--- | :--- | :--- | :--- | :--- |
+| **并行粒度** | 1D 线程块按元素切分输出，单线程算 1 个输出 | 1D Program 按批次 `N0` 切分，内层遍历 `H × W` | 1D Program 按批次切分，每次处理 `TILE_H × TILE_W` 输出块 | 2D/3D Grid 切分 `(N·H·W, C_out)`，沿 `C_in·K_H·K_W` 规约 |
+| **核权重与数据复用** | 线程协作将输入块 + Halo 光晕区手动搬入 Shared Memory | 卷积核 `k` 一次加载常驻寄存器；`x` 依赖硬件 L1/L2 Cache | 输出累加器 `acc` 常驻寄存器；`x` 按连续行合并加载 | 在线虚拟 `im2col` 将卷积映射为矩阵乘 `tl.dot`（Tensor Core） |
+| **越界零填充机制** | 线程级 `if` 守卫分支 + 手动向共享内存尾区写 `0` | 三轴布尔掩码 `&` + `tl.load(..., other=0.0)` | 同左，同时输出写回附带 `(out_h < H) & (out_w < W)` 掩码 | 坐标整除取模反推 `(n, h, w)` 后由 `tl.load` 掩码拦截 |
+| **同步屏障管理** | 必须显式插入 `cuda.syncthreads()` 隔绝读写竞态 | 编译器自动管理片上数据流与块内归约同步，零手写屏障 | 零手写屏障，且完全消除循环内跨通道 `tl.sum` 归约 | 编译器自动插入异步拷贝流水线（`cp.async` / TMA）屏障 |
+| **对非 2 的幂核尺寸支持** | 任意 `KH` 均可直接循环 | 需将 `KH, KW` 补齐至 `next_power_of_2` 并额外掩码 | **原生支持**任意 `3 × 3`、`5 × 5`、`7 × 7` 核尺寸 | **原生支持**任意核尺寸、步幅（stride）与空洞（dilation） |
+| **写回合并访存质量** | 相邻线程连续写相邻输出，天然合并 | 当 `B0 = 1` 时单次仅写 1 个 FP32，沿 `W` 轴未合并 | 单次合并写出连续 `TILE_H × TILE_W` 块，带宽利用率高 | 高度合并的二维输出块写回，算术强度达数百 FLOPs/Byte |
+
+## 参考题解与逐行剖析
+
+在展开完整代码前，建议先确认四个核心问题：（1）卷积核 `k` 应该放在二重循环外还是循环内加载；（2）`x_offs` 的三维广播维度与 `H * W`、`W`、`1` 三个步长如何一一对应；（3）`tl.sum` 连续沿哪两个轴归约才能得到形状为 `(B0,)` 的输出；（4）若把 `B0` 从 `1` 改为 `2` 或 `4`，你的代码是否无需修改即可直接通过测试。
+
+<details><summary>展开完整参考题解与逐行剖析</summary>
+
+### 方案一：标准通用解（空间双循环 + `(B0, KH, KW)` 窗口广播，严格贴合签名）
+
+该方案仅使用核函数签名给定的编译期常量 `KH, KW, B0`，不引入任何硬编码空间分块常量，同时兼容 `B0 = 1` 及任意 $2$ 的幂次批次块宽（例如 `B0 = 2, 4`）：
 
 ```python
 @triton.jit
-def conv2d_kernel(
-    x_ptr, k_ptr, z_ptr,
-    N0, H, W,
-    KH: tl.constexpr, KW: tl.constexpr, B0: tl.constexpr,
-):
-    # 1. 批维度偏移：grid = (cdiv(N0, B0), 1, 1)
+def conv2d_kernel(x_ptr, k_ptr, z_ptr, N0, H, W, KH: tl.constexpr, KW: tl.constexpr, B0: tl.constexpr):
     pid_0 = tl.program_id(0)
-    b_off = pid_0 * B0 + tl.arange(0, B0)         # shape: (B0,)
-    b_mask = b_off < N0                           # shape: (B0,)
 
-    # 2. 编译期空间分块尺寸（2 的幂，适配任意运行时 H, W）
-    BH: tl.constexpr = 8
-    BW: tl.constexpr = 8
+    # 1. 构造当前 Program 负责的批次索引与边界掩码，形状均为 (B0,)
+    b_offs = pid_0 * B0 + tl.arange(0, B0)
+    b_mask = b_offs < N0
 
-    # 3. 遍历输出特征图的空间分块 (h0, w0)
-    for h0 in range(0, H, BH):
-        h_off = h0 + tl.arange(0, BH)             # shape: (BH,)
-        h_valid = h_off < H                       # shape: (BH,)
+    # 2. 在循环外一次性加载 (KH, KW) 卷积核并常驻片上寄存器（仅 16 个 FP32）
+    kh_offs = tl.arange(0, KH)
+    kw_offs = tl.arange(0, KW)
+    k_offs = kh_offs[:, None] * KW + kw_offs[None, :]
+    k = tl.load(k_ptr + k_offs)  # 形状: (KH, KW)
 
-        for w0 in range(0, W, BW):
-            w_off = w0 + tl.arange(0, BW)         # shape: (BW,)
-            w_valid = w_off < W                   # shape: (BW,)
+    # 3. 沿输出特征图的高 H、宽 W 滑动 (KH, KW) 感受野窗口
+    for i in range(0, H):
+        for j in range(0, W):
+            in_h = i + kh_offs  # 形状: (KH,)
+            in_w = j + kw_offs  # 形状: (KW,)
 
-            # 4. 在 SM 寄存器中初始化输出分块累加器
-            acc = tl.zeros((B0, BH, BW), dtype=tl.float32)
+            # 三维广播构造 (B0, KH, KW) 行主序线性偏移与三轴独立掩码
+            x_offs = (
+                b_offs[:, None, None] * (H * W)
+                + in_h[None, :, None] * W
+                + in_w[None, None, :]
+            )
+            x_mask = (
+                b_mask[:, None, None]
+                & (in_h[None, :, None] < H)
+                & (in_w[None, None, :] < W)
+            )
 
-            # 5. 卷积核滑窗循环（编译期静态展开，支持任意 KH, KW，包括 3x3、5x5）
-            for kh in range(KH):
-                for kw in range(KW):
-                    # 读取当前卷积核标量权重 k[kh, kw]（广播至整个输出块）
-                    k_val = tl.load(k_ptr + kh * KW + kw)
+            # 越界位置原地填 0.0，实现零显存拷贝的隐式右下侧零填充
+            x_win = tl.load(x_ptr + x_offs, mask=x_mask, other=0.0)
+            # 卷积核广播至 (1, KH, KW) 逐元素相乘，再依次沿 KW(轴2)、KH(轴1) 归约 -> (B0,)
+            val = tl.sum(tl.sum(x_win * k[None, :, :], axis=2), axis=1)
 
-                    # 构造 3D 展平偏移：b * (H * W) + (h + kh) * W + (w + kw)
-                    x_h = h_off + kh              # shape: (BH,)
-                    x_w = w_off + kw              # shape: (BW,)
-                    x_off = (
-                        b_off[:, None, None] * (H * W)
-                        + x_h[None, :, None] * W
-                        + x_w[None, None, :]
-                    )                             # shape: (B0, BH, BW)
+            # 写回输出像素 z[b, i, j]，形状 (B0,)
+            z_offs = b_offs * (H * W) + i * W + j
+            tl.store(z_ptr + z_offs, val, mask=b_mask)
+```
 
-                    # 严格三维独立边界掩码：防止行回绕与跨 batch 越界
+### 方案二：硬件合并访存优化解（输出平稳分块 `4 × 4` + 卷积核循环）
+
+当特征图尺寸增大到真实视觉场景（如 $H = W = 64$ 或 $224$），或者卷积核尺寸不是 $2$ 的幂（如经典 `3 × 3` 卷积）时，可以将内外循环对调：外层按固定 $2$ 的幂空间块 `TILE_H = 4, TILE_W = 4` 分片输出平面，内层遍历卷积核 `(oh, ow)` 并在片上寄存器累加。该写法完全消除内层 `tl.sum` 归约同步，且每次读写均沿 `W` 维连续合并：
+
+```python
+@triton.jit
+def conv2d_kernel(x_ptr, k_ptr, z_ptr, N0, H, W, KH: tl.constexpr, KW: tl.constexpr, B0: tl.constexpr):
+    pid_0 = tl.program_id(0)
+    b_offs = pid_0 * B0 + tl.arange(0, B0)
+    b_mask = b_offs < N0
+
+    # 以 4x4 空间输出块为单位分片遍历 (H, W)，累加器全程驻留寄存器
+    for i0 in range(0, H, 4):
+        for j0 in range(0, W, 4):
+            out_h = i0 + tl.arange(0, 4)
+            out_w = j0 + tl.arange(0, 4)
+            acc = tl.zeros((B0, 4, 4), dtype=tl.float32)
+
+            # 内层遍历卷积核元素，纯 FMA 乘加，无需跨通道归约且兼容 3x3 等非 2 的幂核尺寸
+            for oh in range(0, KH):
+                for ow in range(0, KW):
+                    k_val = tl.load(k_ptr + oh * KW + ow)
+                    in_h = out_h + oh
+                    in_w = out_w + ow
+                    x_offs = (
+                        b_offs[:, None, None] * (H * W)
+                        + in_h[None, :, None] * W
+                        + in_w[None, None, :]
+                    )
                     x_mask = (
                         b_mask[:, None, None]
-                        & (x_h[None, :, None] < H)
-                        & (x_w[None, None, :] < W)
+                        & (in_h[None, :, None] < H)
+                        & (in_w[None, None, :] < W)
                     )
-                    # 越界位置补 0.0，精确等价于右侧/下侧零填充
-                    x_tile = tl.load(x_ptr + x_off, mask=x_mask, other=0.0)
-
-                    # 寄存器内 FMA 累加
+                    x_tile = tl.load(x_ptr + x_offs, mask=x_mask, other=0.0)
                     acc += x_tile * k_val
 
-            # 6. 单次向量化写回输出分块 z[b, h, w]
-            z_off = (
-                b_off[:, None, None] * (H * W)
-                + h_off[None, :, None] * W
-                + w_off[None, None, :]
+            # 一次性合并写回 4x4 输出子块
+            z_offs = (
+                b_offs[:, None, None] * (H * W)
+                + out_h[None, :, None] * W
+                + out_w[None, None, :]
             )
             z_mask = (
                 b_mask[:, None, None]
-                & h_valid[None, :, None]
-                & w_valid[None, None, :]
+                & (out_h[None, :, None] < H)
+                & (out_w[None, None, :] < W)
             )
-            tl.store(z_ptr + z_off, acc, mask=z_mask)
+            tl.store(z_ptr + z_offs, acc, mask=z_mask)
 ```
 
-**逐行剖析：**
-- **第 1–2 步**：`pid_0` 映射到批偏移 `b_off`，`BH = 8, BW = 8` 保证 `tl.arange(0, BH)` 与 `tl.arange(0, BW)` 满足 Triton 的 2 的幂要求。在原题测试 `H = 8, W = 8` 下，外层 `(h0, w0)` 循环仅执行 $1 \times 1 = 1$ 次；若测试集扩展为 `H = 29, W = 35`，外层循环自动按 $8 \times 8$ 块完整覆盖且自动屏蔽尾部越界槽位。
-- **第 4 步**：`acc` 是形状 `(B0, BH, BW)` 的 FP32 张量，在 Triton 编译后完全分配在线程块的寄存器中，避免反复读写 HBM。
-- **第 5 步**：由于 `KH, KW` 是 `tl.constexpr`，Triton 编译器会将 `for kh in range(KH): for kw in range(KW):` 静态展开。每次迭代沿连续的 `W` 维度一次性向量化读取 `BW` 个相邻元素，实现高合并度访存，同时不要求 `KH, KW` 是 2 的幂（哪怕换成 ResNet 常见的 $3 \times 3$ 卷积核也能直接运行）。
-- **第 6 步**：所有 $K_H \cdot K_W$ 次乘加完成后，只做一次 `tl.store` 写回 `z_ptr`。
+### 方案一逐行张量形态、Triton IR 静态类型与硬件执行剖析
 
----
+以默认评测配置 `N0 = 4, H = 8, W = 8, KH = 4, KW = 4, B0 = 1, grid = (4, 1, 1)` 为例：
 
-### 方案二（对照写法）：输出像素循环（`for h in range(H): for w in range(W):`）
+| 代码语句 | 张量形状 | Triton IR 静态类型 | 硬件 / 解释器底层行为 |
+| :--- | :--- | :--- | :--- |
+| `b_offs = pid_0 * B0 + tl.arange(0, B0)` | `(1,)` | `tensor<1xi32>` | 为当前 Program 生成专属批号 `[pid_0]`，4 个 Program 覆盖 `[0], [1], [2], [3]` |
+| `k_offs = kh_offs[:, None] * KW + kw_offs[None, :]` | `(4, 4)` | `tensor<4x4xi32>` | 构造核线性索引矩阵 `[[0..3], [4..7], [8..11], [12..15]]` |
+| `k = tl.load(k_ptr + k_offs)` | `(4, 4)` | `tensor<4x4xf32>` | 循环外仅发起 1 次 $64\text{ B}$ 读取，权重全程常驻寄存器 |
+| `in_h = i + kh_offs` / `in_w = j + kw_offs` | `(4,)` | `tensor<4xi32>` | 生成当前滑窗覆盖的 4 个输入行坐标与 4 个输入列坐标 |
+| `x_offs = b_offs[:, None, None] * (H * W) + ...` | `(1, 4, 4)` | `tensor<1x4x4xi32>` | 三维广播生成当前窗口 16 个元素的全局行主序线性偏移 |
+| `x_mask = b_mask[:, None, None] & ...` | `(1, 4, 4)` | `tensor<1x4x4xi1>` | 生成三轴独立逻辑与谓词，同时阻断批次、底边与右边越界 |
+| `x_win = tl.load(x_ptr + x_offs, mask=x_mask, other=0.0)` | `(1, 4, 4)` | `tensor<1x4x4xf32>` | 仅对 `True` 通道发射访存，对 `False` 通道原地写寄存器 `0.0` |
+| `val = tl.sum(tl.sum(x_win * k[None, :, :], axis=2), axis=1)` | `(1,)` | `tensor<1xf32>` | 逐元素加权后先沿 `KW` 归约为 `(1, 4)`，再沿 `KH` 归约为 `(1,)` |
+| `tl.store(z_ptr + z_offs, val, mask=b_mask)` | 无返回值 | `void` | 将标量卷积和写回 `z[pid_0, i, j]`；`triton-viz` 中对应格子标为橙色 |
 
-如果严格按照 `conv2d_spec` 的嵌套顺序编写，且利用本题恰好满足 $K_H = 4, K_W = 4$（均为 2 的幂）的条件，也可以一次加载完整卷积核 `k`，外层遍历每个输出坐标 `(h, w)`：
+### 边界像素精确数值轨迹追踪（`pid_0 = 2`, `H = W = 8`, `KH = KW = 4`）
+
+1. **右下双越界像素 `(i = 6, j = 5)`**：
+   - `b_offs = [2]`（批次基址 $2 \times 64 = 128$），`b_mask = [True]`；
+   - `in_h = [6, 7, 8, 9]` → 行掩码 `[T, T, F, F]`（仅前 2 行有效）；
+   - `in_w = [5, 6, 7, 8]` → 列掩码 `[T, T, T, F]`（仅前 3 列有效）；
+   - 联合掩码 `x_mask[0]` 仅有左上角 `2 × 3 = 6` 个 `True`，实际读取的全局偏移集合为 `{128+53, 128+54, 128+55, 128+61, 128+62, 128+63} = {181, 182, 183, 189, 190, 191}`，对应 `x[2, 6..7, 5..7]`；其余 10 个位置不发访存且直接填充 `0.0`，与 `F.pad` 补零结果逐位一致。
+2. **极端右下角像素 `(i = 7, j = 7)`**：
+   - `in_h = [7, 8, 9, 10]` → `[T, F, F, F]`，`in_w = [7, 8, 9, 10]` → `[T, F, F, F]`；
+   - 仅 `(oh = 0, ow = 0)` 有效，读取 `x_ptr + 191`（即 `x[2, 7, 7]`），其余 15 个槽位填 `0.0`；
+   - 输出 `z[2, 7, 7] = k[0, 0] * x[2, 7, 7]`，与 `conv2d_spec` 严格一致。
+
+</details>
+
+## 常见错误与工程陷阱
+
+实现 2D 滑窗卷积核函数时，以下 7 类高频错误几乎涵盖所有越界报错、静默精度漂移与编译失败场景：
+
+| 陷阱类别 | 典型错误写法 | 底层根因与报错表现 | 正确做法 |
+| :--- | :--- | :--- | :--- |
+| **一维展平掩码导致跨行/跨批卷绕** | `x_mask = x_offs < (N0 * H * W)` | 在右边界（如 `i=0, j=6, ow=2`）或底边界（如 `i=7, oh=1`），展平偏移依然小于 `256`，但实际踩进了下一行首像素或下一批次首像素；`triton-viz` 不报越界，而 `torch.allclose` 静默失败 | 必须三轴独立判定：`b_mask[:, None, None] & (in_h[None, :, None] < H) & (in_w[None, None, :] < W)` |
+| **漏写 `other=0.0`（脏寄存器污染卷积和）** | `x_win = tl.load(x_ptr + x_offs, mask=x_mask)` | Triton 中 `tl.load` 若省略 `other`，掩码为 `False` 的通道在底层保持未定义寄存器值（可能是残留浮点数甚至 `NaN`），乘以 `k` 累加后直接污染整个边缘区域输出 | 显式传入加法零元 `other=0.0`，保证越界槽位与 `F.pad(..., value=0.0)` 严格等价 |
+| **步长混淆（用 `H` 或 `KW` 替代 `W`）** | `in_h[None, :, None] * H + ...` 或 `k_offs = kh[:, None] * KH + kw[None, :]` | 在本题正方形尺寸（`H=W=8, KH=KW=4`）下错误会被偶然掩盖，但只要换成矩形图像（如 `8 × 12`）或矩形核（`3 × 5`），行寻址立即全面错位 | 严格遵循 C-Order 行主序公式：行索引永远乘以**列宽**（`x` 行乘 `W`、批乘 `H * W`；`k` 行乘 `KW`） |
+| **将运行时标量 `H, W` 传入 `tl.arange`** | `tl.arange(0, H)` 或 `tl.arange(0, W)` | 核函数签名中只有 `KH, KW, B0` 是 `tl.constexpr`，`H, W` 为运行期整数，直接触发 Triton 编译期报错 `arange's arguments must be of type tl.constexpr` | 仅对 `tl.constexpr` 或字面量 $2$ 的幂调用 `tl.arange`，对运行期 `H, W` 使用 `for` 循环 |
+| **忽视 `pid_0` 或漏写批次基址偏移（写-写竞态）** | 不乘 `b_offs * (H * W)`，或用外层 `for b in range(N0)` 遍历全部批次 | `test()` 启动 `grid = (4, 1, 1)` 共 4 个并行 Program；若都写同一个批次区域，会触发并发**写-写数据竞态**与 $4\times$ 重复计算，同时前三个批次输出全被覆盖或未初始化 | 用 `b_offs = pid_0 * B0 + tl.arange(0, B0)` 划分互不相交的批次切片，并加 `b_offs * (H * W)` 基址 |
+| **将 `k` 的 `tl.load` 放进 `(H, W)` 双重循环内** | 在 `for i ... for j ...` 内部每次重复 `tl.load(k_ptr + k_offs)` | 虽然数值正确，但白白多发射 $63$ 次冗余的权重加载指令与地址计算，违背卷积核跨空间位置共享的硬件复用原则 | 将 `k = tl.load(k_ptr + k_offs)` 提升至循环外，全生命周期仅加载 1 次 |
+| **`tl.sum` 连续归约轴号写错 / 误找 `syncthreads()`** | `tl.sum(tl.sum(prod, axis=1), axis=2)` | 第一次沿 `axis=1` 归约后张量从 3D `(B0, KH, KW)` 降维为 2D `(B0, KW)`，此时已不存在 `axis=2`，直接触发维度越界编译错误；此外 Triton 块级模型中无需像 CUDA 那样手写 `syncthreads()`，编译器会在 `tl.sum` 规约处自动插入 Warp Shuffle / 块同步 | 从高维向低维归约 `tl.sum(tl.sum(prod, axis=2), axis=1)`，或连续两次沿轴 1 归约 `tl.sum(tl.sum(prod, axis=1), axis=1)` |
+
+## 工程自测题
+
+完成本节后，尝试独立推导以下 4 个问题，再展开解析核对：
+
+<details><summary>Q1：如果将测试调用中的 B={"B0": 1} 改为 B={"B0": 2} 或 B={"B0": 8}（此时 B0 > N0 = 4），方案一的核函数需要修改吗？执行网格与掩码会发生什么变化？</summary>
+
+**一行代码都不用修改**，方案一天然兼容任意 $2$ 的幂次 `B0`：
+
+- 当 `B0 = 2` 时：`grid = (cdiv(4, 2), 1, 1) = (2, 1, 1)`。`pid_0 = 0` 处理批次 `[0, 1]`，`pid_0 = 1` 处理批次 `[2, 3]`，`x_win` 形状变为 `(2, 4, 4)`，`val` 形状变为 `(2,)`，`b_mask` 全为 `True`。
+- 当 `B0 = 8` 时：`grid = (cdiv(4, 8), 1, 1) = (1, 1, 1)`。单个 Program 的 `b_offs = [0, 1, 2, 3, 4, 5, 6, 7]`，前 4 个批次 `b_mask = True`，后 4 个越界批次 `b_mask = False`。由于 `x_mask` 包含 `b_mask[:, None, None]` 且 `tl.store` 绑定 `mask=b_mask`，后 4 个虚拟批次既不会越界读 `x` 也不会越界写 `z`。
+
+</details>
+
+<details><summary>Q2：如果要把本题改造成深度学习常见的居中 "same" 填充（例如对 3 × 3 卷积核在上下左右各 pad 1，输入坐标变为 i + oh - 1 与 j + ow - 1），掩码条件必须增加哪一项？</summary>
+
+当引入左边界与顶边界填充（`pad_h > 0, pad_w > 0`）时，输入坐标 `in_h = i + oh - pad_h` 与 `in_w = j + ow - pad_w` 在图像左上边缘会取到**负整数**（如 `-1`）。
+
+此时仅检查上界 `(in_h < H) & (in_w < W)` 远远不够，因为负偏移会让指针向前越界踩进前一个批次甚至非法地址！必须补齐**双边闭开区间掩码**：
 
 ```python
-@triton.jit
-def conv2d_pixel_loop_kernel(
-    x_ptr, k_ptr, z_ptr,
-    N0, H, W,
-    KH: tl.constexpr, KW: tl.constexpr, B0: tl.constexpr,
-):
-    pid_0 = tl.program_id(0)
-    b_off = pid_0 * B0 + tl.arange(0, B0)         # shape: (B0,)
-    b_mask = b_off < N0
-
-    # 一次性加载整个 KH x KW 卷积核（仅当 KH, KW 为 2 的幂时合法）
-    kh_off = tl.arange(0, KH)                     # shape: (KH,)
-    kw_off = tl.arange(0, KW)                     # shape: (KW,)
-    k_off = kh_off[:, None] * KW + kw_off[None, :]
-    k = tl.load(k_ptr + k_off)                    # shape: (KH, KW)
-
-    for h in range(H):
-        for w in range(W):
-            x_h = h + kh_off                      # shape: (KH,)
-            x_w = w + kw_off                      # shape: (KW,)
-            x_off = (
-                b_off[:, None, None] * (H * W)
-                + x_h[None, :, None] * W
-                + x_w[None, None, :]
-            )
-            x_mask = (
-                b_mask[:, None, None]
-                & (x_h[None, :, None] < H)
-                & (x_w[None, None, :] < W)
-            )
-            x_patch = tl.load(x_ptr + x_off, mask=x_mask, other=0.0)
-            # 沿 KW、KH 两维规约求和，得到 (B0,) 输出
-            val = tl.sum(tl.sum(x_patch * k[None, :, :], axis=2), axis=1)
-
-            z_off = b_off * (H * W) + h * W + w
-            tl.store(z_ptr + z_off, val, mask=b_mask)
+in_h = i + kh_offs - PAD_H
+in_w = j + kw_offs - PAD_W
+x_mask = (
+    b_mask[:, None, None]
+    & (in_h[None, :, None] >= 0) & (in_h[None, :, None] < H)
+    & (in_w[None, None, :] >= 0) & (in_w[None, None, :] < W)
+)
 ```
 
----
+同理，若要支持 `KH = 3, KW = 3` 等非 $2$ 的幂卷积核（在方案一中），还需先取 `KH_PAD = 4, KW_PAD = 4`，加载 `k` 时附带 `(kh_offs < KH)[:, None] & (kw_offs < KW)[None, :]` 与 `other=0.0`，或直接切换为方案二（核循环 + 输出空间分块）。
 
-### 两种方案的硬件性能对比（以 $H = W = 8, K_H = K_W = 4, B_0 = 1$ 为例）
+</details>
 
-| 对比维度 | 方案一：空间分块 + 卷积核循环 (`BH=8, BW=8`) | 方案二：输出像素循环 (`for h: for w:`) |
-| :--- | :--- | :--- |
-| 内层循环次数 | $K_H \cdot K_W = 16$ 次 | $H \cdot W = 64$ 次（大图像如 $224^2$ 时高达 $50{,}176$ 次） |
-| 单次 `tl.load(x)` 连续宽度 | `BW` 个连续 FP32（放大到 `BW=32` 即占满 128B Cache Line） | 仅 `KW = 4` 个 FP32（16B，严重浪费总线事务带宽） |
-| `tl.store(z)` 次数与合并度 | **1 次**整块向量化写回（完全合并） | **64 次**逐点标量写回（严重非合并） |
-| 归约开销（Warp Shuffle） | **0 次**（纯寄存器 FMA 累加） | 每像素 2 次 `tl.sum` 跨通道规约 |
-| 支持 $3 \times 3$ / $5 \times 5$ 非 2 的幂卷积核 | **原生支持**（标量循环，零填充浪费） | 不支持（需向上补齐到 2 的幂并加额外 mask） |
-| 卷积核读取次数 | $K_H \cdot K_W$ 次标量读（全部命中常量/L1 Cache） | 1 次块读（驻留寄存器） |
+<details><summary>Q3：在 conv2d_spec 的参考实现中，对 x 调用 F.pad(x, (0, 4, 0, 4, 0, 0), value=0.0) 会带来什么隐藏性能开销？为什么 GPU 卷积核几乎从不在 HBM 中先物化 Padding 后的张量？</summary>
 
-{% enddetails %}
+在 HBM 中显式 `F.pad` 会同时带来三项无谓开销：
 
----
+1. **显存容量膨胀**：本题将 `(4, 8, 8)` 扩增为 `(4, 12, 12)`，瞬时显存占用直接翻了 $2.25\times$；在大批次、高分辨率特征图上这会显著推高激活显存峰值。
+2. **额外的 HBM 读写趟数**：`F.pad` 本身是一次独立的 Memory-Bound 内核启动——必须把原始 `x` 完整读出 HBM、再把含零边界的新张量完整写回 HBM，卷积核随后还得再把它从 HBM 读出来。
+3. **无意义的零值带宽浪费**：边缘补的 `0.0` 根本不含信息，却占用了宝贵的 HBM 带宽。
 
-### 扩展到真实大图：用 3D Grid 消除外层空间循环
+在 Triton / CUDA 卷积核中利用谓词掩码 `tl.load(..., mask=x_mask, other=0.0)`，硬件直接在寄存器端为越界通道注入 `0.0`，**零额外 HBM 分配、零多余内核启动、零无用零值流量**。
 
-在 Puzzle 10 中，$H = W = 8$ 极小，因此测试框架只启动了 1D 网格 `(cdiv(N0, B0), 1, 1)`，单个 Program 串行扫完一整张图。但在真实视觉任务中（例如 $N = 16, H = 224, W = 224$），只用 1D 网格最多只能启动 16 个 CTA（Thread Block），远远填不满一块拥有 108–132 个 SM 的 A100/H100 GPU！
+</details>
 
-在生产级 Triton 卷积核中，只需把空间分块坐标 `h0, w0` 从循环变量提升为 `pid_1, pid_2`，将启动网格扩展为三维：
+<details><summary>Q4：在真实 CNN（输入形状 (N, C_in, H, W)、卷积核 (C_out, C_in, KH, KW)）中，为什么工业界通常不直接用本题的四重/六重标量循环，而是把 2D 卷积转化为 Implicit GEMM（隐式矩阵乘法）？</summary>
 
-$$\text{grid} = \left(\left\lceil\frac{N_0}{B_0}\right\rceil,\; \left\lceil\frac{H}{B_1}\right\rceil,\; \left\lceil\frac{W}{B_2}\right\rceil\right)$$
+核心原因在于**算术强度与 Tensor Core 利用率**：
 
-```python
-@triton.jit
-def conv2d_3d_grid_kernel(
-    x_ptr, k_ptr, z_ptr,
-    N0, H, W,
-    KH: tl.constexpr, KW: tl.constexpr,
-    B0: tl.constexpr, B1: tl.constexpr, B2: tl.constexpr,
-):
-    b_off = tl.program_id(0) * B0 + tl.arange(0, B0)
-    h_off = tl.program_id(1) * B1 + tl.arange(0, B1)
-    w_off = tl.program_id(2) * B2 + tl.arange(0, B2)
+- 本题单通道 `4 × 4` 卷积对每个输出像素仅做 $16$ 次乘加（$32\text{ FLOPs}$），若按标量窗口逐像素写回，无法调用 GPU 上算力高出 $8\times \sim 16\times$ 的矩阵乘加速单元（Tensor Core / `tl.dot`），且沿通道维的权重复用度为零。
+- 在多通道卷积中，将输出展平为 $M = N \cdot H_{\text{out}} \cdot W_{\text{out}}$ 行、输出通道为 $N_{\text{col}} = C_{\text{out}}$ 列、归约维为 $K = C_{\text{in}} \cdot K_H \cdot K_W$，则整个 2D 卷积在数学上等价于一次大型矩阵乘法 $Z_{M \times C_{\text{out}}} = \text{im2col}(X)_{M \times K} \cdot W_{K \times C_{\text{out}}}$。
+- **Implicit GEMM** 不在 HBM 中真实构造膨胀 $K_H K_W$ 倍的 `im2col` 矩阵，而是在每个分块矩阵乘迭代步内，动态计算当前 `(m, k)` 索引对应的 `(n, c_in, h, w)` 指针并用掩码加载到片上，随即直接喂给 `tl.dot` 执行高吞吐 Tensor Core 乘加——这正是下一节 [Triton Puzzle 11：Matrix Multiplication](../triton-p11-matmul/) 的核心原语。
 
-    b_mask = b_off < N0
-    acc = tl.zeros((B0, B1, B2), dtype=tl.float32)
+</details>
 
-    for kh in range(KH):
-        for kw in range(KW):
-            k_val = tl.load(k_ptr + kh * KW + kw)
-            x_h = h_off + kh
-            x_w = w_off + kw
-            x_off = (
-                b_off[:, None, None] * (H * W)
-                + x_h[None, :, None] * W
-                + x_w[None, None, :]
-            )
-            x_mask = (
-                b_mask[:, None, None]
-                & (x_h[None, :, None] < H)
-                & (x_w[None, None, :] < W)
-            )
-            acc += tl.load(x_ptr + x_off, mask=x_mask, other=0.0) * k_val
+<div class="takeaway">
+<div class="box-label">核心收束与下一步</div>
 
-    z_off = (
-        b_off[:, None, None] * (H * W)
-        + h_off[None, :, None] * W
-        + w_off[None, None, :]
-    )
-    z_mask = (
-        b_mask[:, None, None]
-        & (h_off[None, :, None] < H)
-        & (w_off[None, None, :] < W)
-    )
-    tl.store(z_ptr + z_off, acc, mask=z_mask)
-```
+Triton Puzzle 10 将二维指针广播与边界掩码推进到了三维张量滑窗场景：**在循环外一次性将 `(KH, KW)` 卷积核载入寄存器常驻复用，在循环内用 `b * (H * W) + in_h * W + in_w` 构造精确的三维行主序偏移，并通过三轴独立布尔掩码与 `other=0.0` 在寄存器端原位实现隐式零填充，彻底杜绝跨行/跨批卷绕与 HBM 显式 Padding 开销**。
 
-当 $N = 16, H = W = 224$ 且取 `B0 = 1, B1 = 16, B2 = 32` 时，网格并行度立刻跃升至 $16 \times 14 \times 7 = 1{,}568$ 个独立 Program，足以充分饱和现代 GPU 的全部 SM 并隐藏 HBM 访问延迟。
-
----
-
-## 生产级演进：从 Direct Conv 到 Implicit GEMM 与 Tensor Core 映射
-
-Puzzle 10 的单通道直接卷积（Direct Convolution）非常适合理解多维指针与掩码，但在真实深度学习框架（cuDNN、CUTLASS、Triton 生产卷积核）中，标准多通道卷积的输入为 $X \in \mathbb{R}^{N \times C_{\text{in}} \times H \times W}$、权重为 $W \in \mathbb{R}^{C_{\text{out}} \times C_{\text{in}} \times K_H \times K_W}$、输出为 $Z \in \mathbb{R}^{N \times C_{\text{out}} \times H_{\text{out}} \times W_{\text{out}}}$。
-
-**为什么直接卷积无法直接吃满现代 GPU 算力？**
-现代 GPU（Ampere / Hopper / Blackwell）90% 以上的峰值算力来自 **Tensor Core**（专门执行矩阵乘累加指令 `mma.sync` / `wgmma`，在 Triton 中由 `tl.dot` 触发），而不是标量/向量 CUDA Core 的 `FFMA` 指令。如果像上面那样逐元素做 `acc += x_tile * k_val`，计算只走普通 FP32 FMA 单元，算力上限不到 Tensor Core 的十分之一！
-
-为了把二维卷积映射到 Tensor Core，GPU 算子体系演化出了两条核心路径：**显式 `im2col + GEMM`** 与 **隐式矩阵乘（Implicit GEMM）**。
-
-<div class="compare-grid">
-<div markdown="1" class="compare-card">
-
-#### 路径 1：显式 `im2col` + GEMM
-
-先启动一个独立核函数，把输入每个感受野窗口复制展开为一张巨大的二维矩阵 $X_{\text{col}}$：
-- 行数 $M = N \cdot H_{\text{out}} \cdot W_{\text{out}}$（全部输出空间像素）；
-- 列数 $K = C_{\text{in}} \cdot K_H \cdot K_W$（每个输出像素对应的感受野元素）。
-
-权重重塑为 $W_{\text{mat}} \in \mathbb{R}^{K \times C_{\text{out}}}$（记 $N_{\text{out}} = C_{\text{out}}$），随后调用标准 GEMM：
-
-$$Z_{\text{mat}} = X_{\text{col}} \cdot W_{\text{mat}} \in \mathbb{R}^{M \times N_{\text{out}}}$$
-
-**致命瓶颈**：$X_{\text{col}}$ 的 HBM 体积比原始特征图 $X$ 膨胀了 **$K_H \cdot K_W$ 倍**（$3 \times 3$ 卷积膨胀 $9\times$，$7 \times 7$ 卷积膨胀 $49\times$），且必须多经历一次「写回 HBM + 再次从 HBM 读入」的巨大带宽开销。
+- **回看 2D 掩码基础**：[Triton Puzzle 4：Outer Vector Add Block](../triton-p04-outer-add-block/) —— 巩固二维网格坐标、行主序步长与双维联合掩码；
+- **双轨对照学习**：[GPU Puzzle 11：1D Convolution](../gpu-p11-conv1d/) —— 对比 CUDA 手动管理 Halo 光晕区 Shared Memory + `syncthreads()` 与 Triton 掩码滑窗的抽象差异；
+- **回看上一题**：[Triton Puzzle 9：Simple FlashAttention](../triton-p09-flashattn/) —— 回顾单循环 Online Softmax 重缩放与流式片上状态维护；
+- **继续下一题**：[Triton Puzzle 11：Matrix Multiplication](../triton-p11-matmul/) —— 掌握三维批处理分块循环与 Tensor Core `tl.dot` 矩阵乘累加。
 
 </div>
-<div markdown="1" class="compare-card">
-
-#### 路径 2：Implicit GEMM（cuDNN / CUTLASS / Triton `tl.dot`）
-
-**核心思想：永不在 HBM 中物化 $X_{\text{col}}$！**
-
-直接在 GEMM 的外层分块循环中，按逻辑矩阵坐标 $(m, k)$ **即时反解**出原始四维张量坐标 $(n, h_{\text{out}}, w_{\text{out}})$ 与 $(c_{\text{in}}, kh, kw)$，直接从原始 HBM 张量 $X$ 加载一个 `(BLOCK_M, BLOCK_K)` 的分块到片上 SRAM / 寄存器中，紧接着与权重分块 `(BLOCK_K, BLOCK_N)` 调用 `tl.dot` 送入 Tensor Core 累加：
-- **零额外 HBM 空间占用**（相比 `im2col` 节省 $K_H \cdot K_W\times$ 显存）；
-- **单核融合**：省去 `im2col` 中间写回与二次读取；
-- **100% 复用 Tensor Core 矩阵乘流水线**。
-
-</div>
-</div>
-
-<div markdown="1" class="formula-card">
-<div class="box-label">Implicit GEMM 坐标即时反解公式（无需物化 im2col）</div>
-
-给定逻辑 GEMM 行索引 $m \in [0, N \cdot H_{\text{out}} \cdot W_{\text{out}})$ 与归约维索引 $k \in [0, C_{\text{in}} \cdot K_H \cdot K_W)$，每个分块内的坐标反解为纯整数除法与取模（在编译期可用魔数乘法加速）：
-
-$$n = \left\lfloor \frac{m}{H_{\text{out}} \cdot W_{\text{out}}} \right\rfloor, \qquad h_{\text{out}} = \left\lfloor \frac{m \bmod (H_{\text{out}} \cdot W_{\text{out}})}{W_{\text{out}}} \right\rfloor, \qquad w_{\text{out}} = m \bmod W_{\text{out}}$$
-
-$$c_{\text{in}} = \left\lfloor \frac{k}{K_H \cdot K_W} \right\rfloor, \qquad kh = \left\lfloor \frac{k \bmod (K_H \cdot K_W)}{K_W} \right\rfloor, \qquad kw = k \bmod K_W$$
-
-由此立即得到原始输入张量 $X$（NHWC 布局下通道维连续，合并访存更优）的真实输入坐标：
-
-$$h_{\text{in}} = h_{\text{out}} \cdot s_h + kh - p_h, \qquad w_{\text{in}} = w_{\text{out}} \cdot s_w + kw - p_w$$
-
-</div>
-
-### Triton Implicit GEMM 核函数骨架（与下一章 Puzzle 11 `tl.dot` 无缝衔接）
-
-```python
-@triton.jit
-def implicit_gemm_conv2d_skeleton(
-    x_ptr, w_ptr, z_ptr,
-    N, H, W, C_IN, C_OUT, H_OUT, W_OUT,
-    KH: tl.constexpr, KW: tl.constexpr,
-    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
-):
-    # M = N * H_OUT * W_OUT,  N_dim = C_OUT,  K_dim = C_IN * KH * KW
-    pid_m = tl.program_id(0)
-    pid_n = tl.program_id(1)
-
-    m_off = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)       # (BLOCK_M,)
-    n_off = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)       # (BLOCK_N,)
-
-    # 仅需一次反解输出像素坐标 (n, h_out, w_out)
-    hw_out = H_OUT * W_OUT
-    b_idx = m_off // hw_out
-    rem_m = m_off % hw_out
-    h_out = rem_m // W_OUT
-    w_out = rem_m % W_OUT
-    m_mask = m_off < (N * hw_out)
-    n_mask = n_off < C_OUT
-
-    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
-
-    # 沿 K = C_IN * KH * KW 维度分块归约，直接驱动 Tensor Core
-    K_TOTAL = C_IN * KH * KW
-    for k0 in range(0, K_TOTAL, BLOCK_K):
-        k_off = k0 + tl.arange(0, BLOCK_K)                # (BLOCK_K,)
-        k_mask = k_off < K_TOTAL
-
-        # 即时反解 (c_in, kh, kw)（假设权重按 [K, C_OUT] 排布，输入按 NHWC 排布）
-        kh_kw = KH * KW
-        c_in = k_off // kh_kw
-        rem_k = k_off % kh_kw
-        kh = rem_k // KW
-        kw = rem_k % KW
-
-        h_in = h_out[:, None] + kh[None, :]               # (BLOCK_M, BLOCK_K)
-        w_in = w_out[:, None] + kw[None, :]               # (BLOCK_M, BLOCK_K)
-        x_off = (
-            b_idx[:, None] * (H * W * C_IN)
-            + h_in * (W * C_IN)
-            + w_in * C_IN
-            + c_in[None, :]
-        )
-        x_mask = (
-            m_mask[:, None] & k_mask[None, :]
-            & (h_in < H) & (w_in < W)
-        )
-        x_tile = tl.load(x_ptr + x_off, mask=x_mask, other=0.0)
-
-        w_off = k_off[:, None] * C_OUT + n_off[None, :]
-        w_tile = tl.load(w_ptr + w_off, mask=k_mask[:, None] & n_mask[None, :], other=0.0)
-
-        # Tensor Core 矩阵乘累加（要求 BLOCK_M, BLOCK_N, BLOCK_K >= 16）
-        acc += tl.dot(x_tile, w_tile)
-
-    z_off = m_off[:, None] * C_OUT + n_off[None, :]
-    tl.store(z_ptr + z_off, acc, mask=m_mask[:, None] & n_mask[None, :])
-```
-
-<div markdown="1" class="takeaway">
-<strong>架构升华</strong>：在 Triton 中，Puzzle 10 的多维滑窗掩码与下一章 Puzzle 11 的分块 <code>tl.dot</code> 合二为一，正是现代 GPU 深度学习框架底层 Implicit GEMM 卷积核的完整原型！注意这里隐含了一个极其关键的布局技巧：在 Implicit GEMM 中采用 **NHWC** 而非 NCHW，可以让相邻的 `c_in` 通道在内存中连续排列，使 `(BLOCK_M, BLOCK_K)` 的加载在 `K` 维上实现完美合并访存。
-</div>
-
----
-
-## 常见踩坑点与硬件性能洞察
-
-### 1. 用 1D 线性越界代替三维独立掩码（最隐蔽的逻辑 Bug）
-如前文推导，仅检查 `x_off < N0 * H * W` 会导致 `w + kw >= W` 回绕到下一行、`h + kh >= H` 串扰到下一个 batch。只要张量维度 $\ge 2$，每一维的滑窗越界都必须**独立比较后再按位与 `&` 组合**。
-
-### 2. 遗漏 `other=0.0` 导致随机 NaN 或累加污染
-在 Triton 中，`tl.load(ptr, mask=m)` 如果省略 `other=` 参数，被屏蔽槽位的值是**未定义的（undefined）**——在实际硬件上它可能是寄存器残留值甚至 `NaN`/`Inf`。对于加法/卷积归约，越界零填充必须显式传入 `other=0.0`（对照 Puzzle 8/9 的 `tl.max` 规约，那里必须传入 `other=-float("inf")`）。
-
-### 3. 对运行时变量或非 2 的幂调用 `tl.arange`
-- 错误写法：`tl.arange(0, H)` —— 在本题签名中 `H` 不是 `tl.constexpr`，Triton JIT 编译器会直接抛出 `TypeError: arange's arguments must be of type tl.constexpr`；
-- 错误写法：当卷积核为 $3 \times 3$ 时写 `tl.arange(0, 3)` —— 违反 Triton 块尺寸必须为 2 的幂（`1, 2, 4, 8, 16, ...`）的编译约束。使用 `for kh in range(KH): for kw in range(KW):` 配合 2 的幂空间分块 `BH, BW` 可彻底规避这两类错误。
-
-### 4. 与 GPU Puzzle 11（CUDA 1D 卷积 Shared Memory Halo）的范式对比
-回忆 **GPU Puzzle 11（CUDA 1D Convolution）**：在手写 CUDA 中，为了减少全局显存重复读取，程序员必须显式分配大小为 `TPB + MAX_CONV - 1` 的 Shared Memory，让块内前 `MAX_CONV - 1` 个线程额外执行第二次加载以填充右边界 Halo（光晕区），并小心地在计算前放置 `cuda.syncthreads()` 同步屏障。
-
-而在 **Triton Puzzle 10** 中：
-- 核函数内既没有 `cuda.shared.array`，也没有 `syncthreads()`；
-- 在方案一的 `for kh in range(KH): for kw in range(KW):` 中，虽然每次循环都调用了 `tl.load(x_ptr + x_off, ...)`，但相邻 `(kh, kw)` 加载的是同一片重叠特征图区域——这些重叠字节会以极高命中率停留在 SM 的 **L1 Data Cache / L2 Cache** 中，无需程序员手动编写复杂的二维 Halo 边界同步逻辑；
-- 更进一步，在多通道 Implicit GEMM 中，Triton 编译器会自动将 `tl.load` 与 `tl.dot` 的数据通路编译为带双缓冲（Software Pipelining / `cp.async`）的 Shared Memory 分块搬运。
-
----
-
-## 巩固练习与进阶思考
-
-{% details 练习 1：若将填充改为标准对称 Same Padding（四周补零），掩码与偏移应如何修改？ %}
-
-**问题**：假设卷积核为奇数尺寸 $K_H = 3, K_W = 3$，要求采用深度学习中常见的对称 `padding = (1, 1)`（即输入上下各补 `pad_h = KH // 2 = 1` 行零、左右各补 `pad_w = KW // 2 = 1` 列零），保持输出形状仍为 `(N0, H, W)`。请写出修改后的 `x_h`、`x_w` 与 `x_mask`。
-
-**解析**：
-1. 引入中心对齐偏移 `pad_h = KH // 2`、`pad_w = KW // 2`：
-   ```python
-   x_h = h_off + kh - pad_h
-   x_w = w_off + kw - pad_w
-   ```
-2. 此时 `x_h` 与 `x_w` **可能为负数**（例如 `h = 0, kh = 0` 时 `x_h = -1`），因此必须同时检查下界 `>= 0` 与上界 `< H` / `< W`：
-   ```python
-   x_mask = (
-       b_mask[:, None, None]
-       & (x_h[None, :, None] >= 0) & (x_h[None, :, None] < H)
-       & (x_w[None, None, :] >= 0) & (x_w[None, None, :] < W)
-   )
-   ```
-3. 注意：虽然 `x_off` 在 `x_h < 0` 时可能算出负的指针偏移，但只要对应位置的 `x_mask` 为 `False`，GPU 硬件的 predicated load（条件加载指令）就不会向显存控制器发射该地址的访存请求，而是直接将寄存器目标槽位填为 `other=0.0`，因此完全安全。
-
-{% enddetails %}
-
-{% details 练习 2：推广至带步长（Stride）与空洞（Dilation）的通用 2D 卷积 %}
-
-**问题**：设垂直/水平步长为 $(s_h, s_w)$、空洞率（dilation）为 $(d_h, d_w)$、左上填充为 $(p_h, p_w)$。请写出输出特征图尺寸 $(H_{\text{out}}, W_{\text{out}})$ 以及 `x_h`、`x_w` 与 3D 展平偏移公式。
-
-**解析**：
-1. 有效等效卷积核跨度为 $K_H^{\text{eff}} = (K_H - 1) \cdot d_h + 1$，$K_W^{\text{eff}} = (K_W - 1) \cdot d_w + 1$。在双边对称填充 $(p_h, p_w)$ 下，标准 PyTorch 输出尺寸为：
-
-$$H_{\text{out}} = \left\lfloor \frac{H + 2 p_h - d_h (K_H - 1) - 1}{s_h} \right\rfloor + 1, \qquad W_{\text{out}} = \left\lfloor \frac{W + 2 p_w - d_w (K_W - 1) - 1}{s_w} \right\rfloor + 1$$
-
-2. 对应输出像素 $(h_{\text{out}}, w_{\text{out}})$ 与卷积核位置 $(kh, kw)$ 的输入坐标映射为：
-
-$$x_h = h_{\text{out}} \cdot s_h + kh \cdot d_h - p_h, \qquad x_w = w_{\text{out}} \cdot s_w + kw \cdot d_w - p_w$$
-
-3. 三维展平偏移公式结构完全不变（注意 `z_off` 应使用输出尺寸 `H_OUT, W_OUT`，而 `x_off` 使用输入尺寸 `H, W`）：
-
-$$\text{off}_x = b \cdot (H \cdot W) + x_h \cdot W + x_w, \qquad \text{off}_z = b \cdot (H_{\text{out}} \cdot W_{\text{out}}) + h_{\text{out}} \cdot W_{\text{out}} + w_{\text{out}}$$
-
-4. **硬件洞察**：当 $s_w > 1$ 时，`w_off * s_w` 使相邻元素在 HBM 中的步距变为 $s_w$（跨步访问 Strided Load），合并度下降为原来的 $1 / s_w$；此时在多通道场景下采用 NHWC 布局 + Implicit GEMM 沿连续的 `C_in` 维度合并访存，性能优势会进一步放大。
-
-{% enddetails %}
-
-{% details 练习 3：量化对比显式 im2col 与 Implicit GEMM 的 HBM 访存开销 %}
-
-**问题**：考虑 ResNet-50 典型中间层：$N = 32, C_{\text{in}} = C_{\text{out}} = 256, H = W = 56, K_H = K_W = 3$，精度 FP16（2 字节/元素）。忽略 padding 边界差异，试计算：
-1. 原始输入张量 $X$ 的显存大小；
-2. 显式 `im2col` 展开矩阵 $X_{\text{col}}$ 的显存大小；
-3. 显式 `im2col` 相比 Implicit GEMM 至少多产生了多少字节的 HBM 读写流量？
-
-**解析**：
-1. 原始输入 $X$ 大小：
-
-$$32 \times 256 \times 56 \times 56 \times 2\text{ B} = 51{,}380{,}224\text{ B} \approx 49.0\text{ MiB}$$
-
-2. 显式 `im2col` 矩阵 $X_{\text{col}}$ 形状为 $(N \cdot H \cdot W) \times (C_{\text{in}} \cdot K_H \cdot K_W) = 100{,}352 \times 2{,}304$，其显存大小为原始输入的 $K_H \cdot K_W = 9$ 倍：
-
-$$9 \times 49.0\text{ MiB} \approx 441.0\text{ MiB}$$
-
-3. 显式 `im2col` 需要先读一次 $X$（49 MiB）、写出 $X_{\text{col}}$（441 MiB），随后 GEMM 再从 HBM 读入 $X_{\text{col}}$（至少 441 MiB），仅中间物化步骤就多产生了接近 **$882\text{ MiB}$** 的额外 HBM 带宽浪费与 **$441\text{ MiB}$** 的峰值显存占用。Implicit GEMM 通过寄存器内即时坐标反解，将这部分中间显存与写回流量直接归零。
-
-{% enddetails %}

@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Triton Puzzle 11：Matrix Multiplication（3D 批处理矩阵乘） · GPU & Triton Puzzles 交互精学版</title>
+  <meta name="description" content="B×M×K 与 B×K×N 3D 分块循环累加与 Tensor Core tl.dot 调用" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">GPU × Triton Puzzles<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://seanium.github.io/ai-infra-learning-hub/" target="_blank" rel="noopener" aria-label="AI Infra 学习导航" title="AI Infra 学习导航">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="1"/><rect x="2" y="9.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9.5" width="4.5" height="4.5" rx="1"/></svg>
+      </a>
+      <a class="icon-btn" href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">GPU-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">Triton-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/gpu-triton-puzzles-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与执行模型</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">总览</span><span>双轨题库总览</span></a>
+<div class="sidebar-group-title">GPU Puzzles (CUDA 线程级)</div>
+<a class="nav-link" href="../gpu-p01-map/"><span class="nav-part">GPU P01</span><span>GPU P1：Map</span></a>
+<a class="nav-link" href="../gpu-p02-zip/"><span class="nav-part">GPU P02</span><span>GPU P2：Zip</span></a>
+<a class="nav-link" href="../gpu-p03-guards/"><span class="nav-part">GPU P03</span><span>GPU P3：Guards</span></a>
+<a class="nav-link" href="../gpu-p04-map-2d/"><span class="nav-part">GPU P04</span><span>GPU P4：Map 2D</span></a>
+<a class="nav-link" href="../gpu-p05-broadcast/"><span class="nav-part">GPU P05</span><span>GPU P5：Broadcast</span></a>
+<a class="nav-link" href="../gpu-p06-blocks/"><span class="nav-part">GPU P06</span><span>GPU P6：Blocks</span></a>
+<a class="nav-link" href="../gpu-p07-blocks-2d/"><span class="nav-part">GPU P07</span><span>GPU P7：Blocks 2D</span></a>
+<a class="nav-link" href="../gpu-p08-shared/"><span class="nav-part">GPU P08</span><span>GPU P8：Shared</span></a>
+<a class="nav-link" href="../gpu-p09-pooling/"><span class="nav-part">GPU P09</span><span>GPU P9：Pooling</span></a>
+<a class="nav-link" href="../gpu-p10-dot-product/"><span class="nav-part">GPU P10</span><span>GPU P10：Dot Product</span></a>
+<a class="nav-link" href="../gpu-p11-conv1d/"><span class="nav-part">GPU P11</span><span>GPU P11：1D Conv</span></a>
+<a class="nav-link" href="../gpu-p12-prefix-sum/"><span class="nav-part">GPU P12</span><span>GPU P12：Prefix Sum</span></a>
+<a class="nav-link" href="../gpu-p13-axis-sum/"><span class="nav-part">GPU P13</span><span>GPU P13：Axis Sum</span></a>
+<a class="nav-link" href="../gpu-p14-matmul/"><span class="nav-part">GPU P14</span><span>GPU P14：MatMul</span></a>
+<div class="sidebar-group-title">Triton Puzzles (Block 级)</div>
+<a class="nav-link" href="../triton-p01-const-add/"><span class="nav-part">Triton P01</span><span>Triton P1：Const Add</span></a>
+<a class="nav-link" href="../triton-p02-const-add-block/"><span class="nav-part">Triton P02</span><span>Triton P2：Const Block</span></a>
+<a class="nav-link" href="../triton-p03-outer-add/"><span class="nav-part">Triton P03</span><span>Triton P3：Outer Add</span></a>
+<a class="nav-link" href="../triton-p04-outer-add-block/"><span class="nav-part">Triton P04</span><span>Triton P4：Outer Block</span></a>
+<a class="nav-link" href="../triton-p05-fused-outer-mul/"><span class="nav-part">Triton P05</span><span>Triton P5：Fused Mul</span></a>
+<a class="nav-link" href="../triton-p06-fused-bwd/"><span class="nav-part">Triton P06</span><span>Triton P6：Backward</span></a>
+<a class="nav-link" href="../triton-p07-long-sum/"><span class="nav-part">Triton P07</span><span>Triton P7：Long Sum</span></a>
+<a class="nav-link" href="../triton-p08-long-softmax/"><span class="nav-part">Triton P08</span><span>Triton P8：Long Softmax</span></a>
+<a class="nav-link" href="../triton-p09-flashattn/"><span class="nav-part">Triton P09</span><span>Triton P9：FlashAttn</span></a>
+<a class="nav-link" href="../triton-p10-conv2d/"><span class="nav-part">Triton P10</span><span>Triton P10：Conv2D</span></a>
+<a class="nav-link active" href="../triton-p11-matmul/"><span class="nav-part">Triton P11</span><span>Triton P11：MatMul</span></a>
+<a class="nav-link" href="../triton-p12-quant-matmul/"><span class="nav-part">Triton P12</span><span>Triton P12：INT4 GEMM</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Triton P11 · 交互精学版</div>
+        <h1 class="chapter-title">Triton Puzzle 11：Matrix Multiplication（3D 批处理矩阵乘）</h1>
+        <p class="chapter-subtitle">B×M×K 与 B×K×N 3D 分块循环累加与 Tensor Core tl.dot 调用</p>
+        <div class="chapter-meta">
+          <span>原仓库：<a href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">srush/GPU-Puzzles ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">srush/Triton-Puzzles ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>本节实现三维批处理分块矩阵乘法（Batched Tiled GEMM）核函数 <code>dot_kernel</code>：在三维 Program 网格 <code>(pid_0, pid_1, pid_2)</code> 上并行划分输出矩阵的行列分块与批次，沿公共内积维度 <code>MID</code> 以步长 <code>B_MID</code> 滑窗加载子矩阵，并调用块级矩阵乘原语 <code>tl.dot</code> 在片上寄存器中累加部分积。它是深度学习线性层、多头注意力投影与 <a href="../triton-p12-quant-matmul/">Triton Puzzle 12：Quantized MatMul</a> 的统一计算骨架，也是 <a href="../gpu-p14-matmul/">GPU Puzzle 14：Matrix Multiply</a> 在 Triton 块级抽象上的直接对应。</p>
+<h2 id="题目规格张量形态与原版数据流图">题目规格、张量形态与原版数据流图</h2>
+<h3 id="数学定义与分块提示">数学定义与分块提示</h3>
+<p>给定三维批处理单精度张量 $x \in \mathbb{R}^{N_2 \times N_0 \times \text{MID}}$ 与 $y \in \mathbb{R}^{N_2 \times \text{MID} \times N_1}$，求批处理矩阵乘积 $z \in \mathbb{R}^{N_2 \times N_0 \times N_1}$。上游 Notebook（Cell 43）给出的数学规范如下：</p>
+<p>\[z_{i, j, k} = \sum_{l} x_{i, j, l} \times y_{i, l, k} \quad \text{for } i = 1 \ldots N_2,\; j = 1 \ldots N_0,\; k = 1 \ldots N_1\]</p>
+<p>核函数使用三条独立的 Program ID 轴：</p>
+<ul>
+<li><strong><code>pid_2</code>（批次轴，<code>B2</code> / <code>N2</code>）</strong>：在总批次数 <code>N2</code> 中每次处理 <code>B2</code> 个批次；</li>
+<li><strong><code>pid_0</code>（输出行轴，<code>B0</code> / <code>N0</code>）</strong>：在 <code>x</code> 的行数 <code>N0</code> 中每次处理 <code>B0</code> 行；</li>
+<li><strong><code>pid_1</code>（输出列轴，<code>B1</code> / <code>N1</code>）</strong>：在 <code>y</code> 的列数 <code>N1</code> 中每次处理 <code>B1</code> 列；</li>
+<li><strong>内积收缩轴（<code>B_MID</code> / <code>MID</code>）</strong>：不分配给 Grid 轴，而是在每个 Program 内部通过 <code>for</code> 循环分块累加，允许使用 <code>tl.dot</code> 计算子块矩阵乘。</li>
+</ul>
+<p>上游题面给出的核心拆分提示（记公共内积维度长度为 $L = \text{MID}$）：</p>
+<p>\[z_{i, j, k} = \sum_{l=1}^{L/2} x_{i, j, l} \times y_{i, l, k} + \sum_{l=L/2}^{L} x_{i, j, l} \times y_{i, l, k}\]</p>
+<blockquote>
+<p>注：按离散求和的严格不重叠写法，若使用 1-based 下标则第二段起点为 $l = L/2 + 1$；在代码所用的 0-based 切片下，两段对应半开区间 $[0, L/2)$ 与 $[L/2, L)$。一般化到任意内积分块宽 $B_{\text{MID}}$ 时，即拆分为 $P = \lceil \text{MID} / B_{\text{MID}} \rceil$ 段互不相交的子区间求和。</p>
+</blockquote>
+<h3 id="张量布局与评测参数规格">张量布局与评测参数规格</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">规格项</th>
+<th style="text-align:left">参数值 / 形态</th>
+<th style="text-align:left">Row-Major 连续步长 <code>(s_batch, s_row, s_col)</code> / 说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>输入张量 <code>x</code></strong></td>
+<td style="text-align:left"><code>Float32[Tensor, &quot;4 32 32&quot;]</code></td>
+<td style="text-align:left">逻辑形状 <code>(N2, N0, MID)</code>，步长 <code>(N0 * MID, MID, 1) = (1024, 32, 1)</code>，值域 $[-0.5, 0.5)$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>输入张量 <code>y</code></strong></td>
+<td style="text-align:left"><code>Float32[Tensor, &quot;4 32 32&quot;]</code></td>
+<td style="text-align:left">逻辑形状 <code>(N2, MID, N1)</code>，步长 <code>(MID * N1, N1, 1) = (1024, 32, 1)</code>，值域 $[-0.5, 0.5)$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>输出张量 <code>z</code></strong></td>
+<td style="text-align:left"><code>Float32[Tensor, &quot;4 32 32&quot;]</code></td>
+<td style="text-align:left">逻辑形状 <code>(N2, N0, N1)</code>，步长 <code>(N0 * N1, N1, 1) = (1024, 32, 1)</code>，预分配全局显存缓冲区</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>尺寸参数 <code>nelem</code></strong></td>
+<td style="text-align:left"><code>{&quot;N0&quot;: 32, &quot;N1&quot;: 32, &quot;N2&quot;: 4, &quot;MID&quot;: 32}</code></td>
+<td style="text-align:left"><code>N0</code> 为行、<code>N1</code> 为列、<code>N2</code> 为批量、<code>MID</code> 为内积维</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>分块参数 <code>B</code></strong></td>
+<td style="text-align:left"><code>{&quot;B0&quot;: 16, &quot;B1&quot;: 16, &quot;B2&quot;: 1, &quot;B_MID&quot;: 16}</code></td>
+<td style="text-align:left">全部作为 <code>tl.constexpr</code> 编译期常量传入，满足 <code>tl.dot</code> 的 16 对齐要求</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>实际启动网格 <code>grid</code></strong></td>
+<td style="text-align:left"><code>(2, 2, 4)</code></td>
+<td style="text-align:left">$(\lceil 32/16 \rceil, \lceil 32/16 \rceil, \lceil 4/1 \rceil)$，共发射 16 个并行 Program 实例</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>每 Program 内层循环</strong></td>
+<td style="text-align:left">$P = 2$ 轮</td>
+<td style="text-align:left"><code>range(0, 32, 16)</code> 依次处理内积区间 $[0, 16)$ 与 $[16, 32)$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>正确性判据</strong></td>
+<td style="text-align:left"><code>torch.allclose(z, z_, rtol=1e-3, atol=1e-3)</code></td>
+<td style="text-align:left">同时由 <code>triton-viz</code> 追踪全部 <code>tl.load</code> / <code>tl.store</code> 指针零越界</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/triton/triton_puzzle_11_matrix_multiplication_c44_0.png" alt="Triton Puzzle 11 (Matrix Multiplication) 分块矩阵乘法示意图：左侧浅蓝色矩阵 x 按行切为 1 和 2 两条行带、沿公共内积维向右划出实线与虚线分块；中间浅粉色矩阵 y 按列切为 1 和 2 两条列带、沿公共内积维向下划出实线与虚线分块，右侧与底部的虚线块略微超出矩阵边框以示意非整除尾部掩码；右侧浅绿色输出矩阵 z 被划分为 2×2 个实线输出块 (1,1)、(1,2)、(2,1)、(2,2)，每个输出块独立累加对应行带与列带的逐块乘积" loading="lazy" /><figcaption>Triton Puzzle 11 (Matrix Multiplication) 分块矩阵乘法示意图：左侧浅蓝色矩阵 x 按行切为 1 和 2 两条行带、沿公共内积维向右划出实线与虚线分块；中间浅粉色矩阵 y 按列切为 1 和 2 两条列带、沿公共内积维向下划出实线与虚线分块，右侧与底部的虚线块略微超出矩阵边框以示意非整除尾部掩码；右侧浅绿色输出矩阵 z 被划分为 2×2 个实线输出块 (1,1)、(1,2)、(2,1)、(2,2)，每个输出块独立累加对应行带与列带的逐块乘积</figcaption></figure>
+<div class="intuition-box">
+<div class="box-label">坐标轴约定切换警示：切勿沿用 Puzzle 3–6 的转置习惯</div>
+<p>在 <a href="../triton-p04-outer-add-block/">Triton Puzzle 4</a> 至 <a href="../triton-p06-fused-bwd/">Triton Puzzle 6</a> 中，<code>N0</code> 对应张量最右侧的列轴、<code>N1</code> 对应行轴。但从本题开始，轴映射发生了明确变化，必须以 <code>dot_spec</code> 和题面声明为准：</p>
+<ul>
+<li><strong><code>N2</code> / <code>pid_2</code> → 第 0 维（Batch）</strong>，决定当前操作的独立矩阵切片 $i \in [0, N_2)$；</li>
+<li><strong><code>N0</code> / <code>pid_0</code> → 第 1 维（Row of <code>x</code> &amp; <code>z</code>）</strong>，决定输出块的行区间 $j \in [\text{pid}_0 B_0,\, (\text{pid}_0 + 1) B_0)$；</li>
+<li><strong><code>N1</code> / <code>pid_1</code> → 第 2 维（Col of <code>y</code> &amp; <code>z</code>）</strong>，决定输出块的列区间 $k \in [\text{pid}_1 B_1,\, (\text{pid}_1 + 1) B_1)$；</li>
+<li><strong><code>MID</code> → 内积公共维</strong>，在 <code>x</code> 中处于第 2 维（连续步长 1），在 <code>y</code> 中处于第 1 维（行步长 <code>N1</code>）。</li>
+</ul>
+<p>虽然默认测试用例中 <code>N0 = N1 = MID = 32</code> 是方阵、写反步长碰巧不易立即暴露数值差异，但一旦换成非方阵（如 <code>N0=64, MID=48, N1=32</code>），错误的步长公式会直接造成越界访问与结果错位。</p>
+</div>
+<h2 id="原始起始代码与测试框架">原始起始代码与测试框架</h2>
+<p>以下为上游 <code>Triton-Puzzles.ipynb</code>（Cell 45）中 Puzzle 11 的完整规格函数、起始模板与评测入口：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">dot_spec</span>(<span class="hljs-params">x: Float32[Tensor, <span class="hljs-string">&quot;4 32 32&quot;</span>], y: Float32[Tensor, <span class="hljs-string">&quot;4 32 32&quot;</span>]</span>) -&gt; Float32[Tensor, <span class="hljs-string">&quot;4 32 32&quot;</span>]:
+    <span class="hljs-keyword">return</span> x @ y
+
+<span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">dot_kernel</span>(<span class="hljs-params">x_ptr, y_ptr, z_ptr, N0, N1, N2, MID, B0: tl.constexpr, B1: tl.constexpr, B2: tl.constexpr, B_MID: tl.constexpr</span>):
+    pid_0 = tl.program_id(<span class="hljs-number">0</span>)
+    pid_1 = tl.program_id(<span class="hljs-number">1</span>)
+    pid_2 = tl.program_id(<span class="hljs-number">2</span>)
+    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> add implementation</span>
+
+test(dot_kernel, dot_spec, B={<span class="hljs-string">&quot;B0&quot;</span>: <span class="hljs-number">16</span>, <span class="hljs-string">&quot;B1&quot;</span>: <span class="hljs-number">16</span>, <span class="hljs-string">&quot;B2&quot;</span>: <span class="hljs-number">1</span>, <span class="hljs-string">&quot;B_MID&quot;</span>: <span class="hljs-number">16</span>}, nelem={<span class="hljs-string">&quot;N0&quot;</span>: <span class="hljs-number">32</span>, <span class="hljs-string">&quot;N1&quot;</span>: <span class="hljs-number">32</span>, <span class="hljs-string">&quot;N2&quot;</span>: <span class="hljs-number">4</span>, <span class="hljs-string">&quot;MID&quot;</span>: <span class="hljs-number">32</span>})
+</code></pre>
+<p>对照 Cell 3 中的通用评测函数 <code>test()</code>，本次调用的完整运行时链路如下：</p>
+<ol>
+<li><strong>张量分配与指针传递</strong>：<code>test()</code> 解析 <code>dot_spec</code> 的 <code>jaxtyping</code> 注解，生成三个形状均为 <code>(4, 32, 32)</code> 的连续 FP32 张量 <code>x</code>、<code>y</code>、<code>z</code>（初值均为 <code>torch.rand(4, 32, 32) - 0.5</code>），将首地址 <code>x_ptr, y_ptr, z_ptr</code> 与关键字参数 <code>B0=16, B1=16, B2=1, B_MID=16, N0=32, N1=32, N2=4, MID=32</code> 传入 <code>dot_kernel</code>。</li>
+<li><strong>三维网格推导</strong>：<code>test()</code> 固定按以下公式计算 Launch Grid：<pre><code class="hljs language-python">grid = <span class="hljs-keyword">lambda</span> meta: (triton.cdiv(nelem[<span class="hljs-string">&quot;N0&quot;</span>], meta[<span class="hljs-string">&quot;B0&quot;</span>]),
+                     triton.cdiv(nelem.get(<span class="hljs-string">&quot;N1&quot;</span>, <span class="hljs-number">1</span>), meta.get(<span class="hljs-string">&quot;B1&quot;</span>, <span class="hljs-number">1</span>)),
+                     triton.cdiv(nelem.get(<span class="hljs-string">&quot;N2&quot;</span>, <span class="hljs-number">1</span>), meta.get(<span class="hljs-string">&quot;B2&quot;</span>, <span class="hljs-number">1</span>)))
+</code></pre>
+代入本题参数得 <code>grid = (2, 2, 4)</code>：
+<ul>
+<li>沿批次轴共有 4 层（<code>pid_2 ∈ {0, 1, 2, 3}</code>），彼此数据完全隔离；</li>
+<li>每个批次平面内的 $32 \times 32$ 输出矩阵被 4 个 Program 划分为 $2 \times 2$ 个互不重叠的 $16 \times 16$ 子块，对应 <code>(pid_0, pid_1) ∈ {(0,0), (0,1), (1,0), (1,1)}</code>；</li>
+<li>由于写回区域严格互斥，整个核函数<strong>无需任何全局原子操作或跨 Program 同步</strong>。</li>
+</ul>
+</li>
+<li><strong>追踪与误差校验</strong>：<code>triton_viz.trace(&quot;tracer&quot;)</code> 记录全部 Load/Store 内存访问并校验越界情况，随后将 <code>z</code> 与 PyTorch 原生批处理矩阵乘 <code>x @ y</code> 按 <code>rtol=1e-3, atol=1e-3</code> 比对。</li>
+</ol>
+<h2 id="数学推导3d-指针寻址与硬件访存分析">数学推导、3D 指针寻址与硬件访存分析</h2>
+<h3 id="1-分块矩阵乘法的完整代数推导">1. 分块矩阵乘法的完整代数推导</h3>
+<div class="formula-card">
+<div class="box-label">数学推导：从标量内积到分块矩阵乘累加（Tiled GEMM）与尾部零填充不变性</div>
+<p><strong>步骤 1：0-based 下标分解</strong></p>
+<p>固定批次下标 $i \in \{0, \dots, N_2 - 1\}$。将输出行 $j \in [0, N_0)$、输出列 $k \in [0, N_1)$ 与内积维 $l \in [0, \text{MID})$ 按块大小 $(B_0, B_1, B_{\text{MID}})$ 做带余分解：</p>
+<p>\[j = p B_0 + r \quad (0 \le r < B_0), \qquad k = q B_1 + s \quad (0 \le s < B_1), \qquad l = t B_{\text{MID}} + c \quad (0 \le c < B_{\text{MID}})\]</p>
+<p>其中块坐标满足 $p = \text{pid}_0 \in [0, \lceil N_0 / B_0 \rceil)$、$q = \text{pid}_1 \in [0, \lceil N_1 / B_1 \rceil)$、$t \in \{0, 1, \dots, P - 1\}$ 且 $P = \lceil \text{MID} / B_{\text{MID}} \rceil$。</p>
+<p><strong>步骤 2：将单重长和拆分为外层块循环与内层块乘</strong></p>
+<p>将原定义式中的求和区间 $[0, \text{MID})$ 划分为 $P$ 个长度为 $B_{\text{MID}}$ 的连续块。对任意越界内积下标 $l \ge \text{MID}$，通过 <code>tl.load(..., mask=..., other=0.0)</code> 令扩展张量满足：</p>
+<p>\[\tilde{x}_{i, j, l} = \begin{cases} x_{i, j, l}, & j < N_0 \text{ 且 } l < \text{MID} \\ 0, & \text{其他} \end{cases}, \qquad \tilde{y}_{i, l, k} = \begin{cases} y_{i, l, k}, & l < \text{MID} \text{ 且 } k < N_1 \\ 0, & \text{其他} \end{cases}\]</p>
+<p>由于所有越界项乘积满足 $\tilde{x}_{i, j, l} \cdot \tilde{y}_{i, l, k} = 0 \cdot 0 = 0$，求和上限可以无损扩展至 $P B_{\text{MID}} - 1$，并按块索引 $t$ 与块内索引 $c$ 拆为二重和：</p>
+<p>\[\begin{aligned}
+z_{i, \, p B_0 + r, \, q B_1 + s}
+&= \sum_{l=0}^{\text{MID}-1} x_{i, \, p B_0 + r, \, l} \, y_{i, \, l, \, q B_1 + s} \\
+&= \sum_{l=0}^{P B_{\text{MID}} - 1} \tilde{x}_{i, \, p B_0 + r, \, l} \, \tilde{y}_{i, \, l, \, q B_1 + s} \\
+&= \sum_{t=0}^{P - 1} \left( \sum_{c=0}^{B_{\text{MID}} - 1} \tilde{x}_{i, \, p B_0 + r, \, t B_{\text{MID}} + c} \; \tilde{y}_{i, \, t B_{\text{MID}} + c, \, q B_1 + s} \right)
+\end{aligned}\]</p>
+<p><strong>步骤 3：重写为片上子矩阵乘累加</strong></p>
+<p>记第 $t$ 轮加载到片上的子矩阵块为：</p>
+<p>\[X^{(i)}_{p, t} \in \mathbb{R}^{B_0 \times B_{\text{MID}}}, \quad \left(X^{(i)}_{p, t}\right)_{r, c} = \tilde{x}_{i, \, p B_0 + r, \, t B_{\text{MID}} + c}\]</p>
+<p>\[Y^{(i)}_{t, q} \in \mathbb{R}^{B_{\text{MID}} \times B_1}, \quad \left(Y^{(i)}_{t, q}\right)_{c, s} = \tilde{y}_{i, \, t B_{\text{MID}} + c, \, q B_1 + s}\]</p>
+<p>括号内的求和恰好是子矩阵乘法 $\left(X^{(i)}_{p, t} Y^{(i)}_{t, q}\right)_{r, s}$。于是整块输出子矩阵 $Z^{(i)}_{p, q} \in \mathbb{R}^{B_0 \times B_1}$ 满足块级累加递推：</p>
+<p>\[Z^{(i)}_{p, q} = \sum_{t=0}^{P - 1} \underbrace{X^{(i)}_{p, t} \, Y^{(i)}_{t, q}}_{\texttt{tl.dot(x, y)}}\]</p>
+<p>若初始化片上累加器 $A^{(0)} = \mathbf{0}_{B_0 \times B_1}$，循环执行 $A^{(t+1)} = A^{(t)} + \texttt{tl.dot}(X^{(i)}_{p, t}, Y^{(i)}_{t, q})$，则在 $P$ 轮迭代后精确得到 $A^{(P)} = Z^{(i)}_{p, q}$。</p>
+</div>
+<h3 id="2-三维连续内存布局与二维广播指针公式">2. 三维连续内存布局与二维广播指针公式</h3>
+<p>PyTorch 默认采用 C 连续（Row-Major）内存布局：最右侧维度步长为 1，向左逐维累乘右侧各维长度。对任意形状为 $(D_0, D_1, D_2)$ 的张量，元素 <code>(a, b, c)</code> 的一维线性偏移为：</p>
+<p>\[\text{offset}(a, b, c) = a \cdot (D_1 D_2) + b \cdot D_2 + c\]</p>
+<p>将 <code>x</code>、<code>y</code>、<code>z</code> 的各自维度代入，并固定批次标量 <code>batch_id = pid_2 * B2 + b</code>，对当前分块索引向量：</p>
+<ul>
+<li><code>row_offs = pid_0 * B0 + tl.arange(0, B0)</code>，形状 <code>(B0,)</code></li>
+<li><code>col_offs = pid_1 * B1 + tl.arange(0, B1)</code>，形状 <code>(B1,)</code></li>
+<li><code>mid_offs = k + tl.arange(0, B_MID)</code>，形状 <code>(B_MID,)</code></li>
+</ul>
+<p>利用 NumPy/Triton 广播规则构造二维指针偏移矩阵与布尔掩码矩阵：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">目标张量</th>
+<th style="text-align:left">逻辑形状 <code>(D0, D1, D2)</code></th>
+<th style="text-align:left">二维子块偏移公式 <code>offs</code></th>
+<th style="text-align:left">子块形状</th>
+<th style="text-align:left">越界保护掩码 <code>mask</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong><code>x</code> 子块</strong></td>
+<td style="text-align:left"><code>(N2, N0, MID)</code></td>
+<td style="text-align:left"><code>batch_id * (N0 * MID) + row_offs[:, None] * MID + mid_offs[None, :]</code></td>
+<td style="text-align:left"><code>(B0, B_MID)</code></td>
+<td style="text-align:left"><code>(batch_id &lt; N2) &amp; (row_offs[:, None] &lt; N0) &amp; (mid_offs[None, :] &lt; MID)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>y</code> 子块</strong></td>
+<td style="text-align:left"><code>(N2, MID, N1)</code></td>
+<td style="text-align:left"><code>batch_id * (MID * N1) + mid_offs[:, None] * N1 + col_offs[None, :]</code></td>
+<td style="text-align:left"><code>(B_MID, B1)</code></td>
+<td style="text-align:left"><code>(batch_id &lt; N2) &amp; (mid_offs[:, None] &lt; MID) &amp; (col_offs[None, :] &lt; N1)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>z</code> 子块</strong></td>
+<td style="text-align:left"><code>(N2, N0, N1)</code></td>
+<td style="text-align:left"><code>batch_id * (N0 * N1) + row_offs[:, None] * N1 + col_offs[None, :]</code></td>
+<td style="text-align:left"><code>(B0, B1)</code></td>
+<td style="text-align:left"><code>(batch_id &lt; N2) &amp; (row_offs[:, None] &lt; N0) &amp; (col_offs[None, :] &lt; N1)</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>观察内存连续性（Coalescing）：</p>
+<ul>
+<li><code>x</code> 子块沿第 1 轴（<code>mid_offs[None, :]</code>）步长为 1，同一行连续的 <code>B_MID</code> 个元素在 HBM 中紧邻排布，天然满足 GPU 合并访存；</li>
+<li><code>y</code> 子块沿第 1 轴（<code>col_offs[None, :]</code>）步长为 1，同一行连续的 <code>B1</code> 个元素在 HBM 中紧邻排布，同样满足合并访存；</li>
+<li><code>z</code> 子块写回时沿第 1 轴（<code>col_offs[None, :]</code>）步长为 1，一次性写出连续行段。</li>
+</ul>
+<h3 id="3-hbm-访存复杂度与-roofline-算术强度推导">3. HBM 访存复杂度与 Roofline 算术强度推导</h3>
+<p>为什么矩阵乘法必须按二维输出块 $(B_0, B_1)$ 分块，而不能逐元素或仅按一维分块？直接从访存字节数与浮点运算量推导即可看清物理本质。</p>
+<div class="formula-card">
+<div class="box-label">Roofline 推导：分块如何把 GEMM 从 Memory-Bound 推向 Compute-Bound</div>
+<p>考虑批次大小为 $B = N_2$、矩阵维度为 $(M, K) \times (K, N)$（即 $M=N_0, K=\text{MID}, N=N_1$）的 FP32（4 字节/元素）批处理矩阵乘法：</p>
+<p><strong>1. 总浮点运算量（FLOPs）</strong></p>
+<p>每个输出元素需执行 $K$ 次乘加（FMA，计 $2$ FLOPs），全部 $B M N$ 个输出元素总计算量为：</p>
+<p>\[\text{FLOPs} = 2 B M N K\]</p>
+<p><strong>2. 朴素实现（无块复用）的 HBM 读取量与算术强度</strong></p>
+<p>若每个输出位置独立从 HBM 读取一整行 $x$（$K$ 个数）与一整列 $y$（$K$ 个数），总读取元素数为 $R_{\text{naive}} = 2 B M N K$，对应 HBM 读取字节数 $8 B M N K$ B。忽略写回开销时，算术强度为常数：</p>
+<p>\[\text{AI}_{\text{naive}} = \frac{2 B M N K}{8 B M N K} = 0.25 \text{ FLOP/B}\]</p>
+<p>现代数据中心 GPU（如 A100/H100）的算术强度拐点（Ridge Point）通常在 $150\text{–}300\text{ FLOP/B}$ 以上，$0.25\text{ FLOP/B}$ 意味着 99% 以上的计算单元处于等待显存的空闲状态。</p>
+<p><strong>3. 二维分块实现（块尺寸 $B_0 \times B_1 \times B_{\text{MID}}$）的 HBM 读取量与算术强度</strong></p>
+<p>Grid 共启动 $B \cdot \frac{M}{B_0} \cdot \frac{N}{B_1}$ 个 Program（假设整除）；每个 Program 内循环 $\frac{K}{B_{\text{MID}}}$ 轮，每轮从 HBM 读取 $B_0 B_{\text{MID}}$ 个 <code>x</code> 元素与 $B_{\text{MID}} B_1$ 个 <code>y</code> 元素。因此全网格总读取元素数为：</p>
+<p>\[\begin{aligned}
+R_{\text{tiled}}
+&= \left(B \cdot \frac{M}{B_0} \cdot \frac{N}{B_1}\right) \cdot \frac{K}{B_{\text{MID}}} \cdot \left(B_0 B_{\text{MID}} + B_{\text{MID}} B_1\right) \\
+&= B M N K \left(\frac{1}{B_1} + \frac{1}{B_0}\right)
+\end{aligned}\]</p>
+<p>注意一个关键结论：<strong>内积步长 $B_{\text{MID}}$ 在总读取量公式中精确约去</strong>。决定 HBM 复用倍率的，是输出块的二维边长 $B_0$ 与 $B_1$：</p>
+<ul>
+<li><code>x</code> 中每个元素在片上被复用 $B_1$ 次（与 $Y$ 块的 $B_1$ 列做内积）；</li>
+<li><code>y</code> 中每个元素在片上被复用 $B_0$ 次（与 $X$ 块的 $B_0$ 行做内积）。</li>
+</ul>
+<p>FP32 读取字节数为 $4 R_{\text{tiled}}$，算术强度（不含低阶 $4 B M N$ 写回项）提升为：</p>
+<p>\[\text{AI}_{\text{tiled}} = \frac{2 B M N K}{4 B M N K \left(\frac{1}{B_0} + \frac{1}{B_1}\right)} = \frac{B_0 B_1}{2(B_0 + B_1)} \text{ FLOP/B}\]</p>
+<p>当取方形输出块 $B_0 = B_1 = T$ 时，HBM 读取量严格缩减为朴素实现的 $\frac{1}{T}$，算术强度线性增长为：</p>
+<p>\[\frac{R_{\text{naive}}}{R_{\text{tiled}}} = T, \qquad \text{AI}_{\text{tiled}} = \frac{T}{4} \text{ FLOP/B}\]</p>
+<p>代入本题默认参数（$M = N = K = 32,\; B = 4,\; T = 16$）：</p>
+<ul>
+<li>朴素读取：$4 \times 2 \times 32^3 = 262{,}144$ 个浮点数（$1024\text{ KiB}$）；</li>
+<li>分块读取：$262{,}144 / 16 = 16{,}384$ 个浮点数（$64\text{ KiB}$），<strong>全局访存直接下降 $16\times$</strong>，算术强度从 $0.25$ 跃升至 $4.0\text{ FLOP/B}$。</li>
+</ul>
+</div>
+<h3 id="交互探索分块尺寸片上-sram-占用与算术强度权衡">交互探索：分块尺寸、片上 SRAM 占用与算术强度权衡</h3>
+<p>使用下方交互计算器定量验证分块矩阵乘的显存复用规律与资源约束：</p>
+<div data-widget="pz-tiled-matmul"></div>
+<p>建议按以下三组实验拖动滑块观察物理机制变化：</p>
+<ol>
+<li><strong>固定矩阵尺寸 <code>N = 1024</code>，将 <code>TILE (TPB)</code> 从 <code>4</code> 依次拉到 <code>16</code>、<code>32</code>、<code>64</code></strong>：观察分块 HBM 读取量按 $1/T$ 从 $2.15\text{ GB}$ 骤降至 $0.13\text{ GB}$（缩减 $64\times$），算术强度线性爬升至 $16.0\text{ FLOP/B}$；同时注意每块 FP32 共享内存占用按 $8 T^2$ 呈<strong>二次方增长</strong>（<code>TILE = 64</code> 时达 $32.0\text{ KiB}$，若进一步翻倍至 <code>128</code> 将达 $128\text{ KiB}$，开始受限于单 SM 的片上 SRAM 容量与并行块驻留度 Occupancy）。</li>
+<li><strong>固定 <code>TILE = 32</code>，将矩阵尺寸 <code>N</code> 从 <code>64</code> 拖动至 <code>4096</code></strong>：观察朴素与分块 HBM 读取量均按 $O(N^3)$ 暴增，但<strong>分块算术强度恒定在 <code>8.0 FLOP/B</code></strong>——验证了分块 GEMM 的算术强度由片上分块边长 $T$ 决定，而非由输入矩阵总规模 $N$ 决定。</li>
+<li><strong>对照真实 GPU 工程权衡</strong>：为何生产级 Triton FP16/BF16 GEMM 常选 <code>B0 = 128, B1 = 128</code> 或 <code>128 × 256</code>（配合 2 字节输入与 32–64 的 <code>B_MID</code>）？因为在保持 SMEM 不溢出与寄存器不溢出的前提下，最大化 $\frac{B_0 B_1}{B_0 + B_1}$ 才能突破 Tensor Core 高达数百 FLOP/B 的计算屋脊。</li>
+</ol>
+<h3 id="4-双轨对照cuda-线程级gpu-p14-vs-triton-块级triton-p11">4. 双轨对照：CUDA 线程级（GPU P14） vs Triton 块级（Triton P11）</h3>
+<p>在 <a href="../gpu-p14-matmul/">GPU Puzzle 14：Matrix Multiply</a> 中，我们手动编排了线程级分块矩阵乘；本题用几乎同等的行数实现了三维批处理版本，两者在抽象层级与编译器职责上形成鲜明对照：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">架构维度</th>
+<th style="text-align:left">CUDA 线程级（<a href="../gpu-p14-matmul/">GPU P14</a>）</th>
+<th style="text-align:left">Triton 块级（本节 Triton P11）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>编程视角</strong></td>
+<td style="text-align:left">单线程 <code>(i, j)</code> 仅计算一个输出标量 <code>acc</code></td>
+<td style="text-align:left">单个 Program 统一操作二维张量块 <code>(B0, B1)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>共享内存管理</strong></td>
+<td style="text-align:left">手动声明 <code>a_shared</code>, <code>b_shared</code> 并逐线程搬运</td>
+<td style="text-align:left">无需显式声明 SMEM；编译器自动将 <code>tl.load</code> 降级为 SMEM 暂存 + 软件流水线（<code>cp.async</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>块内同步屏障</strong></td>
+<td style="text-align:left">每轮循环必须手写<strong>两次</strong> <code>cuda.syncthreads()</code>（写后读同步 + 读后覆写同步），漏写即数据竞态</td>
+<td style="text-align:left">编译器按 SSA 数据依赖自动插入 <code>bar.sync</code>，用户代码中<strong>不存在手动同步原语</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>硬件计算单元</strong></td>
+<td style="text-align:left">标量循环 <code>for k in range(TPB): acc += a_s[li, k] * b_s[k, lj]</code> 映射到 CUDA Core FMA</td>
+<td style="text-align:left"><code>tl.dot(x, y)</code> 自动映射到 Tensor Core 矩阵指令（<code>mma.sync</code> / <code>wgmma</code>）并自动做 SMEM Swizzle 消除 Bank Conflict</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>尾边界填充</strong></td>
+<td style="text-align:left">手动 <code>if</code> 分支对越界槽位写入 <code>0.0</code>，且越界线程绝不能提前 <code>return</code> 以免死锁</td>
+<td style="text-align:left"><code>tl.load(..., mask=..., other=0.0)</code> 声明式完成零填充，无线程分歧死锁风险</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>批处理扩展</strong></td>
+<td style="text-align:left">需将网格升维至 3D <code>blockIdx.z</code> 并手动计算 3D 索引</td>
+<td style="text-align:left">原生 <code>tl.program_id(2)</code> 直接映射至批次轴 <code>N2</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="参考题解与逐行深度剖析">参考题解与逐行深度剖析</h2>
+<details><summary>展开完整参考题解与逐行剖析</summary>
+<h3 id="完整参考实现清晰显式索引版兼容任意-b2-gt-1-与-triton-viz">完整参考实现（清晰显式索引版，兼容任意 <code>B2 &gt;= 1</code> 与 <code>triton-viz</code>）</h3>
+<pre><code class="hljs language-python"><span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">dot_kernel</span>(<span class="hljs-params">x_ptr, y_ptr, z_ptr, N0, N1, N2, MID, B0: tl.constexpr, B1: tl.constexpr, B2: tl.constexpr, B_MID: tl.constexpr</span>):
+    pid_0 = tl.program_id(<span class="hljs-number">0</span>)
+    pid_1 = tl.program_id(<span class="hljs-number">1</span>)
+    pid_2 = tl.program_id(<span class="hljs-number">2</span>)
+
+    <span class="hljs-comment"># 1. 计算当前 Program 负责的行坐标 (N0 维) 与列坐标 (N1 维)</span>
+    row_offs = pid_0 * B0 + tl.arange(<span class="hljs-number">0</span>, B0)       <span class="hljs-comment"># (B0,)</span>
+    col_offs = pid_1 * B1 + tl.arange(<span class="hljs-number">0</span>, B1)       <span class="hljs-comment"># (B1,)</span>
+    row_mask = row_offs &lt; N0                       <span class="hljs-comment"># (B0,)</span>
+    col_mask = col_offs &lt; N1                       <span class="hljs-comment"># (B1,)</span>
+
+    <span class="hljs-comment"># 2. 遍历当前 Program 负责的批次块（本题 B2 = 1，编译期直接展开为 batch_id = pid_2）</span>
+    <span class="hljs-keyword">for</span> b <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, B2):
+        batch_id = pid_2 * B2 + b
+        batch_mask = batch_id &lt; N2
+
+        <span class="hljs-comment"># 3. 在片上寄存器初始化 FP32 累加器，形状 (B0, B1)</span>
+        acc = tl.zeros((B0, B1), dtype=tl.float32)
+
+        <span class="hljs-comment"># 4. 沿公共内积维度 MID 以步长 B_MID 分块滑窗</span>
+        <span class="hljs-keyword">for</span> k <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, MID, B_MID):
+            mid_offs = k + tl.arange(<span class="hljs-number">0</span>, B_MID)     <span class="hljs-comment"># (B_MID,)</span>
+            mid_mask = mid_offs &lt; MID              <span class="hljs-comment"># (B_MID,)</span>
+
+            <span class="hljs-comment"># 读取 x[batch_id, row_offs, mid_offs]，形状 (B0, B_MID)</span>
+            x_offs = batch_id * (N0 * MID) + row_offs[:, <span class="hljs-literal">None</span>] * MID + mid_offs[<span class="hljs-literal">None</span>, :]
+            x_mask = batch_mask &amp; row_mask[:, <span class="hljs-literal">None</span>] &amp; mid_mask[<span class="hljs-literal">None</span>, :]
+            x = tl.load(x_ptr + x_offs, mask=x_mask, other=<span class="hljs-number">0.0</span>)
+
+            <span class="hljs-comment"># 读取 y[batch_id, mid_offs, col_offs]，形状 (B_MID, B1)</span>
+            y_offs = batch_id * (MID * N1) + mid_offs[:, <span class="hljs-literal">None</span>] * N1 + col_offs[<span class="hljs-literal">None</span>, :]
+            y_mask = batch_mask &amp; mid_mask[:, <span class="hljs-literal">None</span>] &amp; col_mask[<span class="hljs-literal">None</span>, :]
+            y = tl.load(y_ptr + y_offs, mask=y_mask, other=<span class="hljs-number">0.0</span>)
+
+            <span class="hljs-comment"># 分块矩阵乘累加：(B0, B_MID) @ (B_MID, B1) -&gt; (B0, B1)</span>
+            acc += tl.dot(x, y)
+
+        <span class="hljs-comment"># 5. 循环外一次性将最终累加结果写回 z[batch_id, row_offs, col_offs]</span>
+        z_offs = batch_id * (N0 * N1) + row_offs[:, <span class="hljs-literal">None</span>] * N1 + col_offs[<span class="hljs-literal">None</span>, :]
+        z_mask = batch_mask &amp; row_mask[:, <span class="hljs-literal">None</span>] &amp; col_mask[<span class="hljs-literal">None</span>, :]
+        tl.store(z_ptr + z_offs, acc, mask=z_mask)
+</code></pre>
+<blockquote>
+<p><strong>为什么用外层 <code>for b in range(0, B2)</code> 而非把 <code>x, y</code> 做成 3D <code>(B2, B0, B_MID)</code> 直接传给 <code>tl.dot</code>？</strong>
+一方面，本题 <code>B2 = 1</code> 是编译期常量，<code>for b in range(0, 1)</code> 在编译阶段会被完全展开为零开销单次执行；另一方面，标准 Triton <code>tl.dot</code> 在绝大多数版本与硬件后端上要求输入严格为 <strong>2D 张量</strong> <code>(M, K)</code> 与 <code>(K, N)</code>，且要求 $M, N, K \ge 16$。采用 2D <code>tl.dot</code> 配合编译期批次展开，既能通过 <code>triton-viz</code> 解释器，也能在所有真实 GPU 架构上稳定编译为 Tensor Core 指令，同时兼容任意 <code>B2 &gt;= 1</code>。</p>
+</blockquote>
+<h3 id="生产级优化变体指针增量推进与累加器融合">生产级优化变体：指针增量推进与累加器融合</h3>
+<p>在高频执行的真实 GEMM 核函数中，可在内层循环外先算好首块指针张量 <code>x_ptrs</code>、<code>y_ptrs</code>，每轮循环只做一次标量指针增量（将 2D 整数乘法移出内循环），并直接传入 <code>acc</code> 给 <code>tl.dot</code> 触发融合乘加指令：</p>
+<pre><code class="hljs language-python">        <span class="hljs-comment"># 循环前预计算首个 k = 0 分块的二维指针矩阵</span>
+        k_init = tl.arange(<span class="hljs-number">0</span>, B_MID)
+        x_ptrs = x_ptr + batch_id * (N0 * MID) + row_offs[:, <span class="hljs-literal">None</span>] * MID + k_init[<span class="hljs-literal">None</span>, :]
+        y_ptrs = y_ptr + batch_id * (MID * N1) + k_init[:, <span class="hljs-literal">None</span>] * N1 + col_offs[<span class="hljs-literal">None</span>, :]
+
+        acc = tl.zeros((B0, B1), dtype=tl.float32)
+        <span class="hljs-keyword">for</span> k <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, MID, B_MID):
+            mid_mask = (k + k_init) &lt; MID
+            x = tl.load(x_ptrs, mask=batch_mask &amp; row_mask[:, <span class="hljs-literal">None</span>] &amp; mid_mask[<span class="hljs-literal">None</span>, :], other=<span class="hljs-number">0.0</span>)
+            y = tl.load(y_ptrs, mask=batch_mask &amp; mid_mask[:, <span class="hljs-literal">None</span>] &amp; col_mask[<span class="hljs-literal">None</span>, :], other=<span class="hljs-number">0.0</span>)
+            <span class="hljs-comment"># Triton 3.x 可显式指定 input_precision=&quot;ieee&quot; 关闭 TF32 截断以获得严格 FP32 精度</span>
+            acc = tl.dot(x, y, acc)
+            <span class="hljs-comment"># 沿 MID 维度推进指针：x 的 MID 步长为 1，y 的 MID 步长为 N1</span>
+            x_ptrs += B_MID
+            y_ptrs += B_MID * N1
+</code></pre>
+<blockquote>
+<p>注：若张量总元素数超过 $2^{31}-1$（例如超大批量大模型权重与激活），计算 <code>batch_id * (N0 * MID)</code> 前应将 <code>batch_id</code> 转为 <code>tl.int64</code>（<code>batch_id.to(tl.int64)</code>），防止 32 位有符号整数指针偏移溢出。</p>
+</blockquote>
+<h3 id="逐行张量形态triton-ir-静态类型与硬件执行剖析">逐行张量形态、Triton IR 静态类型与硬件执行剖析</h3>
+<p>以默认测试 <code>N0 = 32, N1 = 32, N2 = 4, MID = 32</code>、<code>B0 = 16, B1 = 16, B2 = 1, B_MID = 16</code>、<code>grid = (2, 2, 4)</code> 为例，追踪每个 Program 内部的关键语句：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">语句</th>
+<th style="text-align:left">运行时形状</th>
+<th style="text-align:left">Triton IR 静态类型</th>
+<th style="text-align:left">硬件 / 解释器底层行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>row_offs = pid_0 * B0 + tl.arange(0, B0)</code></td>
+<td style="text-align:left"><code>(16,)</code></td>
+<td style="text-align:left"><code>tensor&lt;16xi32&gt;</code></td>
+<td style="text-align:left">生成本块负责的 16 个全局行号（<code>0..15</code> 或 <code>16..31</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>col_offs = pid_1 * B1 + tl.arange(0, B1)</code></td>
+<td style="text-align:left"><code>(16,)</code></td>
+<td style="text-align:left"><code>tensor&lt;16xi32&gt;</code></td>
+<td style="text-align:left">生成本块负责的 16 个全局列号（<code>0..15</code> 或 <code>16..31</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>acc = tl.zeros((B0, B1), dtype=tl.float32)</code></td>
+<td style="text-align:left"><code>(16, 16)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x16xf32&gt;</code></td>
+<td style="text-align:left">在片上寄存器文件分配 256 个 FP32 累加槽位，零 HBM 访存</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>mid_offs = k + tl.arange(0, B_MID)</code></td>
+<td style="text-align:left"><code>(16,)</code></td>
+<td style="text-align:left"><code>tensor&lt;16xi32&gt;</code></td>
+<td style="text-align:left">第 0 轮为 <code>[0..15]</code>，第 1 轮为 <code>[16..31]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>x_offs = batch_id * (N0 * MID) + ...</code></td>
+<td style="text-align:left"><code>(16, 16)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x16xi32&gt;</code></td>
+<td style="text-align:left">广播构造 <code>x</code> 的 $16 \times 16$ 指针偏移矩阵，行内连续（步长 1）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>x = tl.load(x_ptr + x_offs, mask=x_mask, other=0.0)</code></td>
+<td style="text-align:left"><code>(16, 16)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x16xf32&gt;</code></td>
+<td style="text-align:left">加载 $16 \times 16 \times 4 = 1024\text{ B}$ 至片上 SMEM/寄存器，越界填 <code>0.0</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>y = tl.load(y_ptr + y_offs, mask=y_mask, other=0.0)</code></td>
+<td style="text-align:left"><code>(16, 16)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x16xf32&gt;</code></td>
+<td style="text-align:left">加载 $16 \times 16 \times 4 = 1024\text{ B}$ 至片上 SMEM/寄存器，越界填 <code>0.0</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>acc += tl.dot(x, y)</code></td>
+<td style="text-align:left"><code>(16, 16)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x16xf32&gt;</code></td>
+<td style="text-align:left">执行 $16 \times 16 \times 16$ 块矩阵乘（$8192$ FLOPs），结果原地累加至寄存器 <code>acc</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>tl.store(z_ptr + z_offs, acc, mask=z_mask)</code></td>
+<td style="text-align:left">无返回值</td>
+<td style="text-align:left"><code>void</code></td>
+<td style="text-align:left">循环结束后执行 1 次合并写回（$1024\text{ B}$），屏蔽越界槽位</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="非对齐尺寸边界追踪以-n0-35-n1-35-mid-35-为例">非对齐尺寸边界追踪（以 <code>N0 = 35, N1 = 35, MID = 35</code> 为例）</h3>
+<p>即使默认用例 <code>32</code> 恰好能被 <code>16</code> 整除，上述参考题解对任意非对齐尺寸同样严密无误。以 <code>N0 = N1 = MID = 35</code>（<code>grid = (3, 3, 4)</code>，<code>P = 3</code> 轮内循环）的右下尾块 <code>pid_0 = 2, pid_1 = 2</code> 在最后一轮 <code>k = 32</code> 为例：</p>
+<ol>
+<li><strong>坐标与掩码</strong>：<code>row_offs = [32..47]</code>、<code>col_offs = [32..47]</code>、<code>mid_offs = [32..47]</code>，三者均仅有前 3 个下标（<code>32, 33, 34</code>）满足 <code>&lt; 35</code>，后 13 个下标掩码为 <code>False</code>。</li>
+<li><strong>加载零填充</strong>：<code>x</code> 与 <code>y</code> 仅从 HBM 读取左上角 $3 \times 3$ 有效元素，其余 $256 - 9 = 247$ 个槽位全部由 <code>other=0.0</code> 安全填零，不发射任何越界访存。</li>
+<li><strong>块乘零污染</strong>：执行 <code>tl.dot(x, y)</code> 时，左上角 $3 \times 3$ 有效输出的每个点积为 $\sum_{c=0}^{2} x_{r,c} y_{c,s} + \sum_{c=3}^{15} 0 \cdot 0$，与真实截断和完全一致。</li>
+<li><strong>写回裁剪</strong>：<code>tl.store(..., mask=z_mask)</code> 仅将左上角 $3 \times 3$ 有效元素写入 <code>z[batch_id, 32:35, 32:35]</code>，后 13 行与后 13 列被严格丢弃。</li>
+</ol>
+</details>
+<h2 id="常见错误与工程陷阱">常见错误与工程陷阱</h2>
+<p>在编写三维分块矩阵乘核函数时，以下 7 类错误最为高频：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">陷阱类别</th>
+<th style="text-align:left">典型错误写法</th>
+<th style="text-align:left">底层根因与故障现象</th>
+<th style="text-align:left">正确做法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>轴映射与步长混淆（Stride 错位）</strong></td>
+<td style="text-align:left">沿用 Puzzle 3–6 习惯将 <code>pid_0</code> 当作列、<code>pid_1</code> 当作行，或把 <code>x</code> 的行步长误写成 <code>N0</code>、<code>y</code> 的批次步长误写成 <code>N0 * N1</code></td>
+<td style="text-align:left">三个张量的跨维步长各不相同：<code>x</code> 为 <code>(N0*MID, MID, 1)</code>，<code>y</code> 为 <code>(MID*N1, N1, 1)</code>，<code>z</code> 为 <code>(N0*N1, N1, 1)</code>；方阵用例下可能掩盖部分 bug，一旦非方阵即立刻越界或数值错乱</td>
+<td style="text-align:left">写指针公式前先显式列出逻辑形状 <code>x:(N2,N0,MID)</code>、<code>y:(N2,MID,N1)</code>、<code>z:(N2,N0,N1)</code>，逐项核对左侧乘积步长</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>缺失 <code>other=0.0</code>（尾块内积污染）</strong></td>
+<td style="text-align:left">写 <code>tl.load(x_ptr + x_offs, mask=x_mask)</code> 但省略 <code>other=0.0</code></td>
+<td style="text-align:left">未指定 <code>other</code> 时，被掩码屏蔽的槽位内容是<strong>未定义寄存器垃圾值</strong>（甚至可能是 <code>NaN</code>）；当 <code>MID</code> 非 <code>B_MID</code> 整数倍时，这些脏值会直接参与 <code>tl.dot</code> 的乘累加，彻底污染有效输出</td>
+<td style="text-align:left"><code>x</code> 与 <code>y</code> 的 <code>tl.load</code> 必须显式传入 <code>other=0.0</code>，确保加法零元与乘法零元成立</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>漏写 <code>pid_2</code> 批次偏移（写-写竞态）</strong></td>
+<td style="text-align:left">忘记给 <code>x_offs, y_offs, z_offs</code> 加上 <code>batch_id * stride_batch</code></td>
+<td style="text-align:left"><code>grid = (2, 2, 4)</code> 启动了 4 层批次 Program；漏加批次偏移会导致 4 个批次同时读写第 0 个样本的显存，触发<strong>写-写数据竞态</strong>，且第 1–3 个样本全为未修改初值</td>
+<td style="text-align:left">三个张量均必须加上各自的批次基址偏移，并绑定 <code>batch_id &lt; N2</code> 掩码</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>累加器 <code>acc</code> 初始化放进 <code>k</code> 循环内</strong></td>
+<td style="text-align:left">在 <code>for k in range(0, MID, B_MID):</code> 内部写 <code>acc = tl.zeros(...)</code></td>
+<td style="text-align:left">每轮滑窗开始都将此前所有内积分块的累加和清零，最终 <code>z</code> 只保留了最后一个 <code>MID</code> 分块的部分积</td>
+<td style="text-align:left"><code>acc = tl.zeros((B0, B1), dtype=tl.float32)</code> 必须在 <code>k</code> 循环外部初始化，循环内只执行 <code>acc += tl.dot(x, y)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>违背 <code>tl.dot</code> 维度或 3D 限制</strong></td>
+<td style="text-align:left">将 <code>(B2, B0, B_MID)</code> 三维张量直接送入 <code>tl.dot</code>，或设置 <code>B0 = 8</code> / <code>B_MID = 8</code></td>
+<td style="text-align:left">真机 GPU 上的 <code>tl.dot</code> 面向 Tensor Core 矩阵指令，要求输入为 2D 且维度至少为 16（<code>M, N, K &gt;= 16</code>），不满足条件会触发编译错误</td>
+<td style="text-align:left">保持 <code>tl.dot</code> 输入为 2D <code>(B0, B_MID)</code> 与 <code>(B_MID, B1)</code> 且三者均为 $\ge 16$ 的 2 的幂；批次维通过 <code>pid_2</code> 与外层 <code>range(0, B2)</code> 展开</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>误用 <code>tl.store</code> 写入循环内部</strong></td>
+<td style="text-align:left">在 <code>for k in range(...)</code> 内反复执行 <code>tl.store(z_ptr + z_offs, acc)</code></td>
+<td style="text-align:left">每轮内积迭代都将未完成的中间和写回 HBM，既浪费 $P\times$ 写带宽，又违背片上寄存器累加的分块初衷</td>
+<td style="text-align:left">整个 <code>k</code> 循环内零 HBM 写入，循环彻底结束后仅执行 <strong>1 次</strong> <code>tl.store</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>忽视 TF32 精度截断（真机大矩阵误差）</strong></td>
+<td style="text-align:left">在 Ampere+ GPU 上对大 <code>MID</code> 的 FP32 矩阵直接用默认 <code>tl.dot(x, y)</code> 并要求 <code>atol=1e-5</code></td>
+<td style="text-align:left">Triton 在 SM80+ 上默认对 FP32 <code>tl.dot</code> 启用 <strong>TF32</strong>（仅 10 位尾数），虽然吞吐翻倍，但单次乘法舍入误差约 $10^{-3}$，大 <code>MID</code> 下可能超过严格容差</td>
+<td style="text-align:left">若需要严格 IEEE 754 FP32 精度，传入 <code>tl.dot(x, y, acc, input_precision=&quot;ieee&quot;)</code>（旧版为 <code>allow_tf32=False</code>）；在 <code>triton-viz</code> 解释器中默认按 FP32 计算</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="工程自测题">工程自测题</h2>
+<p>完成实现后，尝试独立推演以下 4 道硬件与编译原理问题，再展开核对解析：</p>
+<details><summary>Q1：在总 HBM 读取量公式 R_tiled = B·M·N·K·(1/B0 + 1/B1) 中，内积块长 B_MID 被完全约去了。既然它不改变总 HBM 读取量，为什么生产级 GEMM 依然需要仔细调优 B_MID（通常取 32 或 64）？</summary>
+<p>虽然 $B_{\text{MID}}$ 不改变理论上从 HBM 读取的总字节数，但它直接决定了以下四项底层硬件执行效率：</p>
+<ol>
+<li><strong>访存合并宽度与指令发射开销</strong>：<code>x</code> 的内层连续维度是 <code>MID</code>。若 $B_{\text{MID}}$ 过小（如 16 个 FP16 仅 32 B），单行加载甚至填不满一条 128 B Cache Line，且内层循环迭代次数 $K / B_{\text{MID}}$ 增多，循环控制与指针递增开销成比例放大。</li>
+<li><strong>Tensor Core 指令粒度</strong>：NVIDIA Tensor Core 的 <code>mma.sync</code> / <code>wgmma</code> 指令对 $K$ 维有硬件最小块长（如 FP16 下 $K=16$，INT8 下 $K=32$），增大 $B_{\text{MID}}$ 可在单轮内展开多条背靠背的矩阵乘指令以隐藏指令发射延迟。</li>
+<li><strong>片上 SRAM 占用与软件流水线深度（<code>num_stages</code>）</strong>：单级加载占用 SMEM 为 $s_{\text{dtype}} \cdot (B_0 + B_1) B_{\text{MID}}$ 字节；开启 $S$ 级异步多缓冲流水线（<code>num_stages=3</code> 或 <code>4</code>）时，总 SMEM 占用为 $S \cdot s_{\text{dtype}} \cdot (B_0 + B_1) B_{\text{MID}}$。若 $B_{\text{MID}}$ 过大，会挤占 SMEM 导致不得不降低 <code>num_stages</code> 或降低单 SM 并发 Block 数（Occupancy），反而不利于隐藏 HBM 访问延迟。</li>
+<li><strong>非对齐尾部计算浪费</strong>：当实际 <code>MID</code> 较小时，过大的 $B_{\text{MID}}$ 会造成大量被 <code>mask</code> 填零的无效乘加。</li>
+</ol>
+<p>因此 $B_{\text{MID}}$ 的本质是在<strong>循环粒度 / 合并访存</strong>与<strong>SMEM 容量 / 多级流水线深度</strong>之间的平衡旋钮。</p>
+</details>
+<details><summary>Q2：在 GPU Puzzle 14 中，每轮分块循环必须插入两次 cuda.syncthreads() 才能防止数据竞态；为什么本题的 Triton 代码一行同步屏障都没写，却完全不会出现竞态？</summary>
+<p>这不是因为 Triton 省掉了硬件同步，而是因为<strong>同步的生成职责从程序员转移给了 Triton 编译器</strong>。</p>
+<ul>
+<li>在 CUDA 线程级模型中，共享内存是跨线程共享的可变全局数组，编译器无法静态证明哪些线程会在何时覆写哪一块区域，因此必须由开发者显式放置第一次 <code>syncthreads()</code>（保证全体线程写完 SMEM 后再读）与第二次 <code>syncthreads()</code>（保证全体线程算完内积后再覆写下一轮 SMEM）。</li>
+<li>在 Triton 的块级 SSA（Static Single Assignment）模型中，<code>x</code> 和 <code>y</code> 是不可变的块级值语义张量。当 Triton 编译器（TritonGPUToLLVM / TTGIR）将 <code>tl.load</code> 与 <code>tl.dot</code> 降级到目标 GPU 的 PTX 代码时，会自动完成三件事：
+<ol>
+<li>为 <code>x</code>、<code>y</code> 分配带 Swizzle 布局的 Shared Memory 多级环形缓冲区；</li>
+<li>将 <code>tl.load</code> 转化为异步拷贝指令 <code>cp.async</code>（Hopper 上为 TMA）；</li>
+<li>根据 SSA 的数据流依赖图，在消费者指令 <code>mma.sync</code> 之前和缓冲区复用之前<strong>自动精确插入 <code>cp.async.wait_group</code> 与 <code>bar.sync</code></strong>。</li>
+</ol>
+</li>
+</ul>
+<p>此外，不同 Program 实例负责的输出块 <code>(pid_0, pid_1, pid_2)</code> 严格互不重叠，因此既无块内手工同步负担，也无块间写-写竞态。</p>
+</details>
+<details><summary>Q3：本题默认测试尺寸 N0 = N1 = MID = 32 恰好是 B0 = B1 = B_MID = 16 的整数倍。如果省略 mask 和 other=0.0，在默认测试上能通过吗？若把输入改成 (4, 35, 40) @ (4, 40, 35)，会发生哪两种截然不同的错误？</summary>
+<p>在默认 <code>(4, 32, 32)</code> 测试上，由于 $32 \bmod 16 = 0$，所有偏移均严格落入合法边界，省略 <code>mask</code> 与 <code>other=0.0</code> 确实会“侥幸通过”默认测试。但只要尺寸改为非对齐的 <code>(4, 35, 40) @ (4, 40, 35)</code>，立刻会同时触发两类致命故障：</p>
+<ol>
+<li><strong>显存越界访问（Out-of-Bounds Read/Write）</strong>：在 <code>pid_0 = 2</code>（行 <code>32..47</code>）或 <code>k = 32</code>（内积维 <code>32..47</code>）时，指针偏移会越过行尾踏入下一行、下一个批次甚至未分配的非法显存页；<code>triton-viz</code> 直接报 <code>Invalid Access</code>，真机 GPU 上轻则静默读取错位数据、重则触发 <code>Illegal Memory Access</code> 崩溃并踩坏相邻张量。</li>
+<li><strong>即便加了 <code>mask</code> 但漏写 <code>other=0.0</code> 仍会引发数值静默错算</strong>：在 <code>k = 32</code> 这一轮，<code>mid_offs = [40..47]</code> 的 8 个槽位被 <code>mask=False</code> 跳过 HBM 读取，其片上寄存器保留着未定义的旧值（或上一轮残留值、甚至 <code>NaN</code>）。随后 <code>tl.dot(x, y)</code> 依然会对全部 16 列执行乘累加，将 8 个未知垃圾乘积叠加进有效输出，导致 <code>torch.allclose</code> 彻底失败且极难排查。</li>
+</ol>
+</details>
+<details><summary>Q4：在大型 GEMM（例如 4096 × 4096）中，所有输出块之间虽然没有数据依赖，为什么生产级 Triton 矩阵乘教程不直接用二维网格 (pid_0, pid_1)，而要引入 “Group-M L2 Cache Swizzling（块调度重排）”？</summary>
+<p>虽然分块已经将每个 Program 内部的片上数据复用提升了 $T\times$，但<strong>不同 Program 之间依然通过 GPU 的共享 L2 Cache 复用同一行带 <code>x</code> 与同一列带 <code>y</code></strong>。</p>
+<ul>
+<li><strong>朴素行主序发射</strong>：若按 <code>(pid_0, pid_1)</code> 逐行发射全部输出块，同一时刻并发驻留在多个 SM 上的 Program 会覆盖第 0 行带 <code>x</code> 和<strong>整整一整排所有的列带 <code>y</code></strong>。以 $4096 \times 4096$、<code>B0 = B1 = 128</code> 为例，一整行有 32 个块，它们只共享 1 条 <code>x</code> 行带，却需要同时拉取全部 32 条 <code>y</code> 列带——很容易冲爆 L2 Cache，等切换到下一行带时，先前加载的 <code>y</code> 已被逐出 L2，不得不重新从 HBM 读取。</li>
+<li><strong>Group-M Swizzling（按 <code>GROUP_SIZE_M</code> 个行带为一组沿列方向推进）</strong>：将 1D 线性 <code>pid</code> 重映射为高宽更均衡的近正方形超块（例如每次并发执行 <code>GROUP_SIZE_M = 8</code> 行 × 若干列的输出块）。同样并发 $8 \times 8 = 64$ 个 Program，所需读取的 <code>x</code> 行带与 <code>y</code> 列带从朴素的 $1 + 64 = 65$ 条骤降至 $8 + 8 = 16$ 条，<strong>L2 Cache 命中率与跨 SM 有效复用率提升数倍</strong>，在 HBM 带宽受限的形状上可带来 10%–30% 的真实加速。</li>
+</ul>
+</details>
+<div class="takeaway">
+<div class="box-label">核心收束与下一步</div>
+<p>Triton Puzzle 11 建立了现代 GPU 高性能线性代数的核心范式：<strong>用三维 Program 网格 <code>(pid_0, pid_1, pid_2)</code> 划分互不重叠的输出子块与批次，沿公共内积维 <code>MID</code> 以步长 <code>B_MID</code> 滑窗加载带零填充掩码的二维块，并在片上寄存器中借助 <code>tl.dot</code> 累加部分积，将全局显存读取量缩减 $\frac{B_0 B_1}{B_0 + B_1} \cdot 2\times$（方形块为 $T\times$），同时将 SMEM 分配、双屏障同步与 Tensor Core 布局映射全部交由 Triton 编译器自动完成</strong>。</p>
+<ul>
+<li><strong>回看前置滑窗</strong>：<a href="../triton-p10-conv2d/">Triton Puzzle 10：Two Dimensional Convolution</a> —— 对比 2D 空间卷积滑窗与矩阵乘内积滑窗在指针偏移与零填充上的一致性；</li>
+<li><strong>进阶收官挑战</strong>：<a href="../triton-p12-quant-matmul/">Triton Puzzle 12：Quantized MatMul</a> —— 在本节分块矩阵乘骨架之上叠加 INT4 位打包解包与分组反量化，落地大模型 W4A16 推理核心算子；</li>
+<li><strong>双轨架构对照</strong>：<a href="../gpu-p14-matmul/">GPU Puzzle 14：Matrix Multiply</a> —— 对照 CUDA 线程级手动共享内存 + 双 <code>syncthreads()</code> 与 Triton 块级 <code>tl.dot</code> 抽象的底层映射关系；</li>
+<li><strong>关联融合算子</strong>：<a href="../triton-p09-flashattn/">Triton Puzzle 9：Simple FlashAttention</a> —— 将本节的 <code>tl.dot</code> 分块矩阵乘嵌入 Online Softmax 单循环，即可从标量原型扩展为完整的工业级 FlashAttention-2。</li>
+</ul>
+</div>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../triton-p10-conv2d/"><span class="pager-dir">← 上一章 (Triton P10)</span><span class="pager-title">Triton P10：Conv2D</span></a>
+        <a class="pager-card next" href="../triton-p12-quant-matmul/"><span class="pager-dir">下一章 (Triton P12) →</span><span class="pager-title">Triton P12：INT4 GEMM</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#题目规格张量形态与原版数据流图">题目规格、张量形态与原版数据流图</a></li><li class="toc-h3"><a href="#数学定义与分块提示">数学定义与分块提示</a></li><li class="toc-h3"><a href="#张量布局与评测参数规格">张量布局与评测参数规格</a></li><li class="toc-h2"><a href="#原始起始代码与测试框架">原始起始代码与测试框架</a></li><li class="toc-h2"><a href="#数学推导3d-指针寻址与硬件访存分析">数学推导、3D 指针寻址与硬件访存分析</a></li><li class="toc-h3"><a href="#1-分块矩阵乘法的完整代数推导">1. 分块矩阵乘法的完整代数推导</a></li><li class="toc-h3"><a href="#2-三维连续内存布局与二维广播指针公式">2. 三维连续内存布局与二维广播指针公式</a></li><li class="toc-h3"><a href="#3-hbm-访存复杂度与-roofline-算术强度推导">3. HBM 访存复杂度与 Roofline 算术强度推导</a></li><li class="toc-h3"><a href="#交互探索分块尺寸片上-sram-占用与算术强度权衡">交互探索：分块尺寸、片上 SRAM 占用与算术强度权衡</a></li><li class="toc-h3"><a href="#4-双轨对照cuda-线程级gpu-p14-vs-triton-块级triton-p11">4. 双轨对照：CUDA 线程级（GPU P14） vs Triton 块级（Triton P11）</a></li><li class="toc-h2"><a href="#参考题解与逐行深度剖析">参考题解与逐行深度剖析</a></li><li class="toc-h3"><a href="#完整参考实现清晰显式索引版兼容任意-b2-gt-1-与-triton-viz">完整参考实现（清晰显式索引版，兼容任意 B2 &amp;gt;= 1 与 triton-viz）</a></li><li class="toc-h3"><a href="#生产级优化变体指针增量推进与累加器融合">生产级优化变体：指针增量推进与累加器融合</a></li><li class="toc-h3"><a href="#逐行张量形态triton-ir-静态类型与硬件执行剖析">逐行张量形态、Triton IR 静态类型与硬件执行剖析</a></li><li class="toc-h3"><a href="#非对齐尺寸边界追踪以-n0-35-n1-35-mid-35-为例">非对齐尺寸边界追踪（以 N0 = 35, N1 = 35, MID = 35 为例）</a></li><li class="toc-h2"><a href="#常见错误与工程陷阱">常见错误与工程陷阱</a></li><li class="toc-h2"><a href="#工程自测题">工程自测题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

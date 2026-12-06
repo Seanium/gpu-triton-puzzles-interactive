@@ -3,22 +3,37 @@
   const REGISTRY = {
     'pz-roadmap'(el) {
       const TRACKS = [
-        { k: 'all', t: '全部 26 题' },
-        { k: 'gpu', t: 'GPU Puzzles (CUDA 14 题)' },
-        { k: 'triton', t: 'Triton Puzzles (Block 12 题)' }
+        { k: 'all', t: '全部题目' },
+        { k: 'gpu', t: 'GPU Puzzles (CUDA)' },
+        { k: 'triton', t: 'Triton Puzzles (Block)' }
       ];
       const MODS = [
-        { tr: 'gpu', u: 'gpu-p1-p4-threads/', n: 'GPU P1–P4 · 线程与 Guard', d: 'Map、Zip、越界保护 Guards 与 2D 线程坐标映射' },
-        { tr: 'gpu', u: 'gpu-p5-p7-blocks/', n: 'GPU P5–P7 · 广播与 Blocks', d: 'Broadcast、1D Blocks 与 2D Blocks 全局坐标' },
-        { tr: 'gpu', u: 'gpu-p8-p10-shared/', n: 'GPU P8–P10 · 共享内存与规约', d: 'Shared Memory、滑动窗口 Pooling 与 Dot Product' },
-        { tr: 'gpu', u: 'gpu-p11-p12-conv-scan/', n: 'GPU P11–P12 · 卷积与前缀和', d: '1D Convolution Halo 加载与并行 Prefix Sum 扫描树' },
-        { tr: 'gpu', u: 'gpu-p13-p14-axis-matmul/', n: 'GPU P13–P14 · 轴归约与 MatMul', d: 'Axis Sum 与双屏障分块矩阵乘（Tiled GEMM）' },
-        { tr: 'triton', u: 'triton-p1-p4-blocks/', n: 'Triton P1–P4 · Block 寻址', d: 'Constant Add、Block 分块、Outer Add 与 2D Mask' },
-        { tr: 'triton', u: 'triton-p5-p6-fused-bwd/', n: 'Triton P5–P6 · 融合与反向', d: 'Fused Outer Mul + ReLU 与手写 Backward 核' },
-        { tr: 'triton', u: 'triton-p7-p8-sum-softmax/', n: 'Triton P7–P8 · 长规约与 Softmax', d: '超长序列循环分块 Sum 与数值稳定 Long Softmax' },
-        { tr: 'triton', u: 'triton-p9-flashattn/', n: 'Triton P9 · FlashAttention', d: 'Online Softmax 重缩放与分块融合注意力' },
-        { tr: 'triton', u: 'triton-p10-conv2d/', n: 'Triton P10 · 2D Convolution', d: '2D 特征图滑窗指针偏移与双维掩码' },
-        { tr: 'triton', u: 'triton-p11-p12-matmul-quant/', n: 'Triton P11–P12 · MatMul 与 INT4', d: '3D 批处理 tl.dot 累加与 INT4 位解包反量化 GEMM' }
+        { tr: 'gpu', u: 'gpu-p01-map/', n: 'GPU P01 · Map', d: '单块 1D threadIdx.x 逐元素映射' },
+        { tr: 'gpu', u: 'gpu-p02-zip/', n: 'GPU P02 · Zip', d: '双输入向量同索引相加与合并访存' },
+        { tr: 'gpu', u: 'gpu-p03-guards/', n: 'GPU P03 · Guards', d: '越界边界 Guard 保护与 Warp 掩码' },
+        { tr: 'gpu', u: 'gpu-p04-map-2d/', n: 'GPU P04 · Map 2D', d: '2D 线程索引与二维越界保护' },
+        { tr: 'gpu', u: 'gpu-p05-broadcast/', n: 'GPU P05 · Broadcast', d: '2D 网格张量广播外积加' },
+        { tr: 'gpu', u: 'gpu-p06-blocks/', n: 'GPU P06 · Blocks', d: '1D 多块全局坐标 blockIdx × blockDim + threadIdx' },
+        { tr: 'gpu', u: 'gpu-p07-blocks-2d/', n: 'GPU P07 · Blocks 2D', d: '2D 网格多块分片寻址与双维 Guard' },
+        { tr: 'gpu', u: 'gpu-p08-shared/', n: 'GPU P08 · Shared', d: 'cuda.shared.array 片上共享内存与 syncthreads()' },
+        { tr: 'gpu', u: 'gpu-p09-pooling/', n: 'GPU P09 · Pooling', d: '共享内存滑动窗口池化与读复用' },
+        { tr: 'gpu', u: 'gpu-p10-dot-product/', n: 'GPU P10 · Dot Product', d: '共享内存向量点积与归约写回' },
+        { tr: 'gpu', u: 'gpu-p11-conv1d/', n: 'GPU P11 · 1D Conv', d: 'Halo 光晕边界协作加载与 1D 卷积' },
+        { tr: 'gpu', u: 'gpu-p12-prefix-sum/', n: 'GPU P12 · Prefix Sum', d: '并行树形归约扫描与屏障同步陷阱' },
+        { tr: 'gpu', u: 'gpu-p13-axis-sum/', n: 'GPU P13 · Axis Sum', d: '批处理二维按行轴归约' },
+        { tr: 'gpu', u: 'gpu-p14-matmul/', n: 'GPU P14 · MatMul', d: '2D 分块滑窗 GEMM 与双屏障竞态消除' },
+        { tr: 'triton', u: 'triton-p01-const-add/', n: 'Triton P01 · Const Add', d: 'tl.arange 块级指针与 SPMD 基础' },
+        { tr: 'triton', u: 'triton-p02-const-add-block/', n: 'Triton P02 · Const Block', d: 'tl.program_id 多块分片与 mask 保护' },
+        { tr: 'triton', u: 'triton-p03-outer-add/', n: 'Triton P03 · Outer Add', d: '[:, None] 与 [None, :] 2D 指针广播' },
+        { tr: 'triton', u: 'triton-p04-outer-add-block/', n: 'Triton P04 · Outer Block', d: '2D Program Grid 与双维联合掩码' },
+        { tr: 'triton', u: 'triton-p05-fused-outer-mul/', n: 'Triton P05 · Fused Mul', d: '外积乘 + ReLU 寄存器级算子融合' },
+        { tr: 'triton', u: 'triton-p06-fused-bwd/', n: 'Triton P06 · Backward', d: '手写融合反向传播核与链式法则' },
+        { tr: 'triton', u: 'triton-p07-long-sum/', n: 'Triton P07 · Long Sum', d: '超长维度循环分块累加与 tl.sum' },
+        { tr: 'triton', u: 'triton-p08-long-softmax/', n: 'Triton P08 · Long Softmax', d: 'Online Softmax 递推重缩放与数值稳定' },
+        { tr: 'triton', u: 'triton-p09-flashattn/', n: 'Triton P09 · FlashAttn', d: 'Q/K/V 分块融合注意力与 HBM IO 证明' },
+        { tr: 'triton', u: 'triton-p10-conv2d/', n: 'Triton P10 · Conv2D', d: '2D 特征图滑窗指针偏移与卷积核广播' },
+        { tr: 'triton', u: 'triton-p11-matmul/', n: 'Triton P11 · MatMul', d: '3D 批处理分块循环与 Tensor Core tl.dot' },
+        { tr: 'triton', u: 'triton-p12-quant-matmul/', n: 'Triton P12 · INT4 GEMM', d: 'W4A16 位解包反量化与融合矩阵乘' }
       ];
       let cur = 'all';
       function render() {

@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GPU Puzzle 12：Prefix Sum（并行树形规约与扫描） · GPU & Triton Puzzles 交互精学版</title>
+  <meta name="description" content="O(log N) 树形归约步长演化、同步屏障陷阱与 Bank Conflict 分析" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">GPU × Triton Puzzles<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://seanium.github.io/ai-infra-learning-hub/" target="_blank" rel="noopener" aria-label="AI Infra 学习导航" title="AI Infra 学习导航">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="1"/><rect x="2" y="9.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9.5" width="4.5" height="4.5" rx="1"/></svg>
+      </a>
+      <a class="icon-btn" href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">GPU-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">Triton-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/gpu-triton-puzzles-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与执行模型</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">总览</span><span>双轨题库总览</span></a>
+<div class="sidebar-group-title">GPU Puzzles (CUDA 线程级)</div>
+<a class="nav-link" href="../gpu-p01-map/"><span class="nav-part">GPU P01</span><span>GPU P1：Map</span></a>
+<a class="nav-link" href="../gpu-p02-zip/"><span class="nav-part">GPU P02</span><span>GPU P2：Zip</span></a>
+<a class="nav-link" href="../gpu-p03-guards/"><span class="nav-part">GPU P03</span><span>GPU P3：Guards</span></a>
+<a class="nav-link" href="../gpu-p04-map-2d/"><span class="nav-part">GPU P04</span><span>GPU P4：Map 2D</span></a>
+<a class="nav-link" href="../gpu-p05-broadcast/"><span class="nav-part">GPU P05</span><span>GPU P5：Broadcast</span></a>
+<a class="nav-link" href="../gpu-p06-blocks/"><span class="nav-part">GPU P06</span><span>GPU P6：Blocks</span></a>
+<a class="nav-link" href="../gpu-p07-blocks-2d/"><span class="nav-part">GPU P07</span><span>GPU P7：Blocks 2D</span></a>
+<a class="nav-link" href="../gpu-p08-shared/"><span class="nav-part">GPU P08</span><span>GPU P8：Shared</span></a>
+<a class="nav-link" href="../gpu-p09-pooling/"><span class="nav-part">GPU P09</span><span>GPU P9：Pooling</span></a>
+<a class="nav-link" href="../gpu-p10-dot-product/"><span class="nav-part">GPU P10</span><span>GPU P10：Dot Product</span></a>
+<a class="nav-link" href="../gpu-p11-conv1d/"><span class="nav-part">GPU P11</span><span>GPU P11：1D Conv</span></a>
+<a class="nav-link active" href="../gpu-p12-prefix-sum/"><span class="nav-part">GPU P12</span><span>GPU P12：Prefix Sum</span></a>
+<a class="nav-link" href="../gpu-p13-axis-sum/"><span class="nav-part">GPU P13</span><span>GPU P13：Axis Sum</span></a>
+<a class="nav-link" href="../gpu-p14-matmul/"><span class="nav-part">GPU P14</span><span>GPU P14：MatMul</span></a>
+<div class="sidebar-group-title">Triton Puzzles (Block 级)</div>
+<a class="nav-link" href="../triton-p01-const-add/"><span class="nav-part">Triton P01</span><span>Triton P1：Const Add</span></a>
+<a class="nav-link" href="../triton-p02-const-add-block/"><span class="nav-part">Triton P02</span><span>Triton P2：Const Block</span></a>
+<a class="nav-link" href="../triton-p03-outer-add/"><span class="nav-part">Triton P03</span><span>Triton P3：Outer Add</span></a>
+<a class="nav-link" href="../triton-p04-outer-add-block/"><span class="nav-part">Triton P04</span><span>Triton P4：Outer Block</span></a>
+<a class="nav-link" href="../triton-p05-fused-outer-mul/"><span class="nav-part">Triton P05</span><span>Triton P5：Fused Mul</span></a>
+<a class="nav-link" href="../triton-p06-fused-bwd/"><span class="nav-part">Triton P06</span><span>Triton P6：Backward</span></a>
+<a class="nav-link" href="../triton-p07-long-sum/"><span class="nav-part">Triton P07</span><span>Triton P7：Long Sum</span></a>
+<a class="nav-link" href="../triton-p08-long-softmax/"><span class="nav-part">Triton P08</span><span>Triton P8：Long Softmax</span></a>
+<a class="nav-link" href="../triton-p09-flashattn/"><span class="nav-part">Triton P09</span><span>Triton P9：FlashAttn</span></a>
+<a class="nav-link" href="../triton-p10-conv2d/"><span class="nav-part">Triton P10</span><span>Triton P10：Conv2D</span></a>
+<a class="nav-link" href="../triton-p11-matmul/"><span class="nav-part">Triton P11</span><span>Triton P11：MatMul</span></a>
+<a class="nav-link" href="../triton-p12-quant-matmul/"><span class="nav-part">Triton P12</span><span>Triton P12：INT4 GEMM</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">GPU P12 · 交互精学版</div>
+        <h1 class="chapter-title">GPU Puzzle 12：Prefix Sum（并行树形规约与扫描）</h1>
+        <p class="chapter-subtitle">O(log N) 树形归约步长演化、同步屏障陷阱与 Bank Conflict 分析</p>
+        <div class="chapter-meta">
+          <span>原仓库：<a href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">srush/GPU-Puzzles ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">srush/Triton-Puzzles ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>在 <a href="../gpu-p10-dot-product/">GPU Puzzle 10：Dot Product</a> 中，所有线程先将逐元素乘积写入共享内存，最后由 <code>local_i == 0</code> 的单个线程通过 <code>for</code> 循环串行累加完成归约。当块尺寸 <code>TPB</code> 从 8 扩大到真实 GPU 常用的 256、512 或 1024 时，单线程串行循环的深度为 $O(\text{TPB})$，块内其余 $99\%$ 以上的线程全程空等，彻底丧失并行意义。</p>
+<p><strong>GPU Puzzle 12（Prefix Sum）</strong> 引入共享内存内的<strong>并行树形归约</strong>（Parallel Tree Reduction / Parallel Prefix Sum Up-Sweep）：每一轮让当前活跃线程数减半、配对累加相邻部分和，将块内求和的同步深度从 $O(\text{TPB})$ 压低至 $O(\log_2 \text{TPB})$，同时处理跨 Block 分块归约与非对齐尾部块的零填充边界保护。这是 GPU 并行归约（Reduction）、前缀扫描（Scan）与下一章 <a href="../gpu-p13-axis-sum/">GPU Puzzle 13：Axis Sum</a> 的核心骨架。</p>
+<hr>
+<h2 id="题目规格张量形状与原版数据流图">题目规格、张量形状与原版数据流图</h2>
+<h3 id="题目要求">题目要求</h3>
+<blockquote>
+<p><strong>Puzzle 12 - Prefix Sum</strong></p>
+<p>Implement a kernel that computes a sum over <code>a</code> and stores it in <code>out</code>. If the size of <code>a</code> is greater than the block size, only store the sum of each block.</p>
+<p>We will do this using the <a href="https://en.wikipedia.org/wiki/Prefix_sum">parallel prefix sum</a> algorithm in shared memory. That is, each step of the algorithm should sum together half the remaining numbers.</p>
+<p>（实现一个对一维数组 <code>a</code> 求和并写入 <code>out</code> 的核函数；当 <code>a</code> 的长度大于单个 Block 的线程数时，只需将每个 Block 各自覆盖区间的局部总和写入 <code>out</code> 的对应槽位。算法基于共享内存中的并行前缀和思想：每一步将剩余未归约的数值两两相加，使活跃数值规模减半。）</p>
+</blockquote>
+<div class="intuition-box">
+<div class="box-label">概念澄清：为何题名为 Prefix Sum，输出却是每个 Block 的总和？</div>
+<p>标准并行前缀和（Blelloch Scan）由两个对称阶段构成：<strong>上扫阶段</strong>（Up-Sweep / Reduce Phase）自底向上逐层合并二元部分和，最终在树根得到整块总和；<strong>下扫阶段</strong>（Down-Sweep Phase）再自顶向下把部分和回传，生成每个位置的排他前缀和。</p>
+<p>本题的规范函数 <code>sum_spec</code> 只要求输出每个 Block 的块总和（形状为 $\lceil N / \text{TPB} \rceil$），因此本题聚焦于实现<strong>上扫规约树</strong>（Up-Sweep）。对于超过单块容量的大型向量，工业界 GPU 归约与多块扫描均采用这种<strong>分层归约</strong>（Hierarchical Reduction）模式：第一趟核函数算出各 Block 的局部和并写入 <code>out</code>，第二趟核函数再对 <code>out</code> 继续归约或扫描，直至得到全局标量或全量前缀和。</p>
+</div>
+<h3 id="双测试用例规格与启动配置">双测试用例规格与启动配置</h3>
+<p>上游 Notebook 为本题设置了两组渐进式测试：<strong>Test 1（单块恰好对齐）</strong> 与 <strong>Test 2（多块且尾块非对齐）</strong>，每块线程数统一为编译期常量 <code>TPB = 8</code>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">参数 / 对象</th>
+<th style="text-align:left">Test 1：<code>Sum (Simple)</code></th>
+<th style="text-align:left">Test 2：<code>Sum (Full)</code></th>
+<th style="text-align:left">工程含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">块内线程数 <code>TPB</code></td>
+<td style="text-align:left"><code>8</code></td>
+<td style="text-align:left"><code>8</code></td>
+<td style="text-align:left">共享内存长度静态固定为 <code>8</code>（$2^3$，共 $\log_2 8 = 3$ 轮归约）</td>
+</tr>
+<tr>
+<td style="text-align:left">输入长度 <code>SIZE</code></td>
+<td style="text-align:left"><code>8</code></td>
+<td style="text-align:left"><code>15</code></td>
+<td style="text-align:left">作为 <code>size: int</code> 标量传入核函数</td>
+</tr>
+<tr>
+<td style="text-align:left">输入张量 <code>inp</code> (<code>a</code>)</td>
+<td style="text-align:left"><code>np.arange(8)</code>：<code>[0, 1, ..., 7]</code></td>
+<td style="text-align:left"><code>np.arange(15)</code>：<code>[0, 1, ..., 14]</code></td>
+<td style="text-align:left">1D 浮点向量，测试索引边界与非零累加</td>
+</tr>
+<tr>
+<td style="text-align:left">输出张量 <code>out</code></td>
+<td style="text-align:left"><code>np.zeros(1)</code>，期望 <code>[28.0]</code></td>
+<td style="text-align:left"><code>np.zeros(2)</code>，期望 <code>[28.0, 77.0]</code></td>
+<td style="text-align:left">长度 $\lceil N / \text{TPB} \rceil = \lfloor (N + 7) / 8 \rfloor$，每块写 1 个标量</td>
+</tr>
+<tr>
+<td style="text-align:left">网格布局 <code>blockspergrid</code></td>
+<td style="text-align:left"><code>Coord(1, 1)</code>（1 个 Block）</td>
+<td style="text-align:left"><code>Coord(2, 1)</code>（2 个 Block）</td>
+<td style="text-align:left"><code>blockIdx.x</code> 直接作为 <code>out</code> 的写入下标</td>
+</tr>
+<tr>
+<td style="text-align:left">块内布局 <code>threadsperblock</code></td>
+<td style="text-align:left"><code>Coord(8, 1)</code>（8 个线程）</td>
+<td style="text-align:left"><code>Coord(8, 1)</code>（8 个线程）</td>
+<td style="text-align:left"><code>local_i = threadIdx.x ∈ {0..7}</code></td>
+</tr>
+<tr>
+<td style="text-align:left">越界线程统计</td>
+<td style="text-align:left">0 个越界（全部 8 线程有效）</td>
+<td style="text-align:left">Block 1 的 <code>local_i = 7</code>（<code>i = 15</code>）越界</td>
+<td style="text-align:left">尾块越界槽位必须向 <code>cache</code> 显式填 <code>0</code>，绝不能跳过同步</td>
+</tr>
+<tr>
+<td style="text-align:left">目标访存上限（单线程）</td>
+<td style="text-align:left"><code>Global R=1, W=1</code>；<code>Shared R=7, W=4</code></td>
+<td style="text-align:left"><code>Global R=1, W=1</code>；<code>Shared R=7, W=4</code></td>
+<td style="text-align:left">每线程最多 1 次全局读、1 次全局写，树形同步深度为 3 轮</td>
+</tr>
+</tbody>
+</table></div>
+<p><img src="/assets/images/gpu/gpu_puzzle_12_prefix_sum_c58_1.svg" alt="GPU Puzzle 12 Test 1 原版 Chalk 数据流图（Sum Simple）：顶部为单个 8 线程块（TPB = 8）的彩色线程图标，下方 Block 0 0 左侧为长度 8 的输入向量 a，右侧为长度 1 的输出槽位 out[0]，对应单块恰好对齐的并行归约结构"></p>
+<p><img src="/assets/images/gpu/gpu_puzzle_12_prefix_sum_c61_1.svg" alt="GPU Puzzle 12 Test 2 原版 Chalk 数据流图（Sum Full）：网格包含 Block 0 0 与 Block 1 0 两个线程块；Block 0 0 负责 a[0..7] 并将块总和 28 写入 out[0]，Block 1 0 负责 a[8..14]（尾部第 8 槽位越界需零填充）并将块总和 77 写入 out[1]"></p>
+<div class="intuition-box">
+<div class="box-label">读图要点：从两张原版图辨认单块与多块输出映射</div>
+<ol>
+<li><strong>输出向量维度随 Block 数线性增长</strong>：Test 1 的 <code>out</code> 只有 1 格（<code>out[0]</code>）；Test 2 启动了 <code>Coord(2, 1)</code> 两个块，<code>out</code> 扩展为 2 格（<code>out[0]</code> 与 <code>out[1]</code>），写入下标必须是 <code>cuda.blockIdx.x</code>，而不能写死为 <code>0</code>。</li>
+<li><strong>共享内存版本链可视化</strong>：原版空白起始代码尚未调用 <code>cuda.syncthreads()</code>，因此图中未展开中间的共享内存表。当你补全“加载 + 3 轮归约”共 4 次 <code>cuda.syncthreads()</code> 后，运行 <code>problem.show()</code> 会在 <code>a</code> 与 <code>out</code> 之间依次展开 4 列时间片表 <code>S0'</code> → <code>S0''</code> → <code>S0'''</code> → <code>S0''''</code>，形成肉眼可见的二叉树收敛连线。</li>
+</ol>
+</div>
+<hr>
+<h2 id="原版起始代码与测试脚手架">原版起始代码与测试脚手架</h2>
+<p>以下为上游 <code>GPU_puzzlers.ipynb</code>（Cells 58–62）的完整参考规范、起始核函数与双组测试校验代码（未作任何删节）：</p>
+<pre><code class="hljs language-python">TPB = <span class="hljs-number">8</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_spec</span>(<span class="hljs-params">a</span>):
+    out = np.zeros((a.shape[<span class="hljs-number">0</span>] + TPB - <span class="hljs-number">1</span>) // TPB)
+    <span class="hljs-keyword">for</span> j, i <span class="hljs-keyword">in</span> <span class="hljs-built_in">enumerate</span>(<span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, a.shape[-<span class="hljs-number">1</span>], TPB)):
+        out[j] = a[i : i + TPB].<span class="hljs-built_in">sum</span>()
+    <span class="hljs-keyword">return</span> out
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, size: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        cache = cuda.shared.array(TPB, numba.float32)
+        i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
+        local_i = cuda.threadIdx.x
+        <span class="hljs-comment"># FILL ME IN (roughly 12 lines)</span>
+
+    <span class="hljs-keyword">return</span> call
+
+
+<span class="hljs-comment"># Test 1</span>
+
+SIZE = <span class="hljs-number">8</span>
+out = np.zeros(<span class="hljs-number">1</span>)
+inp = np.arange(SIZE)
+problem = CudaProblem(
+    <span class="hljs-string">&quot;Sum (Simple)&quot;</span>,
+    sum_test,
+    [inp],
+    out,
+    [SIZE],
+    Coord(<span class="hljs-number">1</span>, <span class="hljs-number">1</span>),
+    Coord(TPB, <span class="hljs-number">1</span>),
+    spec=sum_spec,
+)
+problem.show()
+</code></pre>
+<pre><code class="hljs language-python">problem.check()
+</code></pre>
+<p>Test 2 校验多块与非对齐尾部长度（<code>SIZE = 15</code> 不能被 <code>TPB = 8</code> 整除）：</p>
+<pre><code class="hljs language-python">SIZE = <span class="hljs-number">15</span>
+out = np.zeros(<span class="hljs-number">2</span>)
+inp = np.arange(SIZE)
+problem = CudaProblem(
+    <span class="hljs-string">&quot;Sum (Full)&quot;</span>,
+    sum_test,
+    [inp],
+    out,
+    [SIZE],
+    Coord(<span class="hljs-number">2</span>, <span class="hljs-number">1</span>),
+    Coord(TPB, <span class="hljs-number">1</span>),
+    spec=sum_spec,
+)
+problem.show()
+</code></pre>
+<pre><code class="hljs language-python">problem.check()
+</code></pre>
+<p>完成正确树形归约实现后，<code>lib.py</code> 对 <code>Block 0 0</code> 中所有线程统计的 <code>Score (Max Per Thread)</code> 为：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">Global Reads</th>
+<th style="text-align:center">Global Writes</th>
+<th style="text-align:center">Shared Reads</th>
+<th style="text-align:center">Shared Writes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>7</code></td>
+<td style="text-align:center"><code>4</code></td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>计分拆解</strong>：对于持续参与每一轮归约的根节点线程（左对齐为 <code>local_i = 0</code>，右对齐为 <code>local_i = 7</code>）：加载阶段 1 次全局读 + 1 次共享写；3 轮树形累加每轮执行 2 次共享读 + 1 次共享写（共 $2 \times 3 = 6$ 次共享读、$3$ 次共享写）；最终写回阶段执行 1 次共享读 + 1 次全局写。合计 <code>Global Reads = 1</code>、<code>Global Writes = 1</code>、<code>Shared Reads = 6 + 1 = 7</code>、<code>Shared Writes = 1 + 3 = 4</code>。推广到一般 $2^d$ 块尺寸，单线程峰值访存为 $2d + 1$ 次共享读与 $d + 1$ 次共享写。</p>
+</blockquote>
+<hr>
+<h2 id="硬件坐标归约树数学与复杂度推导">硬件坐标、归约树数学与复杂度推导</h2>
+<h3 id="1-分块输出长度与跨块区间划分">1. 分块输出长度与跨块区间划分</h3>
+<p>设输入一维张量长度为 $N$，块大小为 $B = \text{TPB} = 2^d$（本题 $B = 8, d = 3$）。为了覆盖所有元素，网格块数（也是输出向量 <code>out</code> 的长度）由向上取整公式确定：</p>
+<p>\[G = \left\lceil \frac{N}{B} \right\rceil = \left\lfloor \frac{N + B - 1}{B} \right\rfloor\]</p>
+<p>第 $b$ 个线程块（$b = \text{blockIdx}.x \in \{0, 1, \dots, G - 1\}$）负责的全局坐标区间为 $[b B,\; \min((b + 1) B,\; N))$，期望写入输出槽位 <code>out[b]</code> 的目标值为：</p>
+<p>\[\text{out}[b] = \sum_{m = b B}^{\min((b + 1) B,\; N) - 1} a[m]\]</p>
+<p>代入 Test 2 参数 $N = 15, B = 8$：</p>
+<ul>
+<li>块数 $G = \lfloor (15 + 7) / 8 \rfloor = 2$。</li>
+<li><strong>Block 0</strong>（$b = 0$）：覆盖 $[0, 8)$，共 8 个有效元素，$\text{out}[0] = \sum_{m=0}^{7} m = \frac{7 \times 8}{2} = 28$。</li>
+<li><strong>Block 1</strong>（$b = 1$）：覆盖 $[8, 15)$，共 7 个有效元素，$\text{out}[1] = \sum_{m=8}^{14} m = \frac{(8 + 14) \times 7}{2} = 77$。</li>
+</ul>
+<p>对于块内局部坐标 $t = \text{threadIdx}.x \in \{0, \dots, B - 1\}$，对应全局坐标为 $i = b B + t$。由于归约树要求整棵满二叉树的所有 $B$ 个叶节点都有确定值，加载阶段必须执行<strong>带加法单位元填充的边界守卫</strong>：</p>
+<p>\[\text{cache}^{(0)}[t] = \begin{cases} a[b B + t], & b B + t < N \\ 0, & b B + t \ge N \end{cases}\]</p>
+<p>因为 $0$ 是实数加法的单位元（$x + 0 = x$），在尾部越界位置补 $0$ 既消除了共享内存未初始化脏数据的风险，又使满二叉树归约无需在每一轮额外判断右子节点是否越界。</p>
+<h3 id="2-并行树形归约的循环不变式推导">2. 并行树形归约的循环不变式推导</h3>
+<p>将第 $r$ 轮同步屏障之后（$r \in \{0, 1, \dots, d\}$，$d = \log_2 B$）共享内存数组的状态记为 $\text{cache}^{(r)}[0 \dots B - 1]$，第 $r$ 轮（$r = 1, \dots, d$）的配对步长为：</p>
+<p>\[s_r = 2^{r - 1} \in \{1, 2, 4, \dots, B / 2\}\]</p>
+<p>按归约收敛方向的不同，树形上扫有两种对称索引形式——<strong>左对齐汇聚到 <code>cache[0]</code></strong> 与 <strong>右对齐（Blelloch 标准上扫）汇聚到 <code>cache[B - 1]</code></strong>：</p>
+<div class="formula-card">
+<div class="box-label">核心公式：并行归约树递推方程与归纳不变式</div>
+<p><strong>形式 A · 左对齐汇聚（收敛至 <code>cache[0]</code>，常用归约写法）</strong>：</p>
+<p>对第 $r = 1, 2, \dots, d$ 轮，令步长 $s = 2^{r - 1}$，仅当 $t \equiv 0 \pmod{2s}$ 时执行：</p>
+<p>\[\text{cache}^{(r)}[t] = \text{cache}^{(r - 1)}[t] + \text{cache}^{(r - 1)}[t + s]\]</p>
+<p><strong>循环不变式</strong>（可用数学归纳法验证）：第 $r$ 轮同步完成后，对每个块号 $m \in \{0, 1, \dots, B / 2^r - 1\}$，位置 $t = m \cdot 2^r$ 精确保存长度为 $2^r$ 的连续区间之和：</p>
+<p>\[\text{cache}^{(r)}\big[m \cdot 2^r\big] = \sum_{u = m \cdot 2^r}^{(m + 1) \cdot 2^r - 1} \text{cache}^{(0)}[u]\]</p>
+<ul>
+<li><strong>基例 $r = 0$</strong>：$\text{cache}^{(0)}[m] = \sum_{u=m}^{m} \text{cache}^{(0)}[u]$，显然成立。</li>
+<li><strong>归纳步 $r - 1 \to r$</strong>：设第 $r - 1$ 轮不变式成立，则对 $t = m \cdot 2^r = (2m) \cdot 2^{r-1}$ 与 $t + s = (2m + 1) \cdot 2^{r-1}$ 有：
+\[\begin{aligned}
+  \text{cache}^{(r)}[m \cdot 2^r] &= \text{cache}^{(r-1)}[(2m) \cdot 2^{r-1}] + \text{cache}^{(r-1)}[(2m + 1) \cdot 2^{r-1}] \\
+  &= \sum_{u = 2m \cdot 2^{r-1}}^{(2m + 1) \cdot 2^{r-1} - 1} \text{cache}^{(0)}[u] + \sum_{u = (2m + 1) \cdot 2^{r-1}}^{(2m + 2) \cdot 2^{r-1} - 1} \text{cache}^{(0)}[u] = \sum_{u = m \cdot 2^r}^{(m + 1) \cdot 2^r - 1} \text{cache}^{(0)}[u]
+  \end{aligned}\]</li>
+<li><strong>终止 $r = d$</strong>：$m = 0$，即 $\text{cache}^{(d)}[0] = \sum_{u=0}^{B - 1} \text{cache}^{(0)}[u]$。</li>
+</ul>
+<p><strong>形式 B · 右对齐 Blelloch 上扫（收敛至 <code>cache[B - 1]</code>，与交互模拟器同构）</strong>：</p>
+<p>对第 $r = 1, 2, \dots, d$ 轮，步长 $s = 2^{r - 1}$，仅当 $(t + 1) \equiv 0 \pmod{2s}$ 时执行：</p>
+<p>\[\text{cache}^{(r)}[t] = \text{cache}^{(r - 1)}[t] + \text{cache}^{(r - 1)}[t - s]\]</p>
+<p>同理归纳可得不变式：第 $r$ 轮结束后，$\text{cache}^{(r)}[(m + 1) \cdot 2^r - 1] = \sum_{u = m \cdot 2^r}^{(m + 1) \cdot 2^r - 1} \text{cache}^{(0)}[u]$；当 $r = d$ 时，整块总和汇聚于最右端 $\text{cache}^{(d)}[B - 1]$。</p>
+</div>
+<h3 id="3-工作量-wb-与并行深度-db-的工作高效性证明">3. 工作量 $W(B)$ 与并行深度 $D(B)$ 的工作高效性证明</h3>
+<p>在并行算法理论（PRAM / Work-Depth 模型）中，评价一个并行算法不仅要看<strong>并行深度（Span / Depth）$D(B)$</strong>（决定最少需要多少步串行依赖与同步），还要看<strong>总工作量（Total Work）$W(B)$</strong>（全部线程执行的算术操作总数，决定功耗与吞吐瓶颈）。</p>
+<p>对 $B = 2^d$ 个元素执行上述树形归约：</p>
+<ol>
+<li><strong>并行深度（同步轮次）</strong>：每轮将待合并的部分和数量折半，共需 $d = \log_2 B$ 轮加法与同步：
+\[D(B) = \log_2 B = O(\log B)\]</li>
+<li><strong>总工作量（加法总次数）</strong>：第 $r$ 轮（$r = 1, \dots, d$）恰好有 $B / 2^r$ 个活跃线程各执行 1 次加法，用等比数列求和展开：
+\[\begin{aligned}
+   W(B) &= \sum_{r=1}^{d} \frac{B}{2^r} = B \left(\frac{1}{2} + \frac{1}{4} + \dots + \frac{1}{2^d}\right) \\
+        &= B \cdot \frac{\frac{1}{2}\left(1 - \frac{1}{2^d}\right)}{1 - \frac{1}{2}} = B \left(1 - \frac{1}{B}\right) = B - 1 = O(B)
+   \end{aligned}\]</li>
+</ol>
+<p>这与单线程串行求和的最优操作数 $B - 1$ <strong>完全一致</strong>，因此并行树形归约是严格<strong>工作高效</strong>（Work-Efficient）的：它没有通过浪费额外算力换取加速。下表对比三种块内求和/扫描算法的渐近复杂度（以 $B = 1024$ 为例）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">算法策略</th>
+<th style="text-align:center">并行深度 $D(B)$</th>
+<th style="text-align:center">总工作量 $W(B)$</th>
+<th style="text-align:center">$B = 1024$ 同步深度</th>
+<th style="text-align:center">$B = 1024$ 加法总数</th>
+<th style="text-align:left">工作高效性</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>单线程串行循环</strong>（Puzzle 10 朴素法）</td>
+<td style="text-align:center">$B - 1$</td>
+<td style="text-align:center">$B - 1$</td>
+<td style="text-align:center"><code>1023</code> 步</td>
+<td style="text-align:center"><code>1023</code></td>
+<td style="text-align:left">是（但无并行度）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Hillis-Steele 全扫描</strong>（每步全体累加）</td>
+<td style="text-align:center">$\log_2 B$</td>
+<td style="text-align:center">$B \log_2 B - B + 1$</td>
+<td style="text-align:center"><code>10</code> 步</td>
+<td style="text-align:center"><code>9217</code>（$9\times$ 膨胀）</td>
+<td style="text-align:left">否（Work 非 $O(B)$）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>并行树形归约 / Blelloch 上扫（本题）</strong></td>
+<td style="text-align:center">$\log_2 B$</td>
+<td style="text-align:center">$B - 1$</td>
+<td style="text-align:center"><code>10</code> 步</td>
+<td style="text-align:center"><code>1023</code></td>
+<td style="text-align:left"><strong>是（双最优）</strong></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="交互实验逐轮步进观察共享内存归约树">交互实验：逐轮步进观察共享内存归约树</h2>
+<p>下方模拟器以长度 $B = 8$ 的示例数组 <code>[2, 1, 3, 4, 1, 2, 5, 1]</code> 演示 <strong>Blelloch 右对齐上扫（形式 B）</strong> 在片上 Shared Memory 中的逐轮演化过程。</p>
+<p><strong>动手提示</strong>：连续点击 <code>下一步 →</code> 从 <code>Step 0</code> 推进至 <code>Step 3</code>，重点观察三处关键变化：</p>
+<ol>
+<li><strong>活跃写入槽位逐轮折半</strong>：<code>Step 1 (stride=1)</code> 高亮 4 格（<code>s[1], s[3], s[5], s[7]</code>）→ <code>Step 2 (stride=2)</code> 高亮 2 格（<code>s[3], s[7]</code>）→ <code>Step 3 (stride=4)</code> 仅高亮 1 格（<code>s[7] = 19</code>），总加法次数恰好为 $4 + 2 + 1 = 7 = B - 1$。</li>
+<li><strong>局部前缀不变式留存</strong>：停在 <code>Step 2</code> 时，观察 <code>s[3] = 10</code> 恰好是前半段 <code>[2, 1, 3, 4]</code> 之和，<code>s[7] = 9</code> 是后半段 <code>[1, 2, 5, 1]</code> 之和；而在 <code>Step 3</code> 合并出总和 <code>19</code> 后，<code>s[3] = 10</code> 仍完整保留在共享内存中——这正是 Blelloch 下扫能复原全量前缀和的原因。</li>
+<li><strong>屏障必要性</strong>：用 <code>← 上一步</code> 与 <code>下一步 →</code> 对比 <code>Step 1</code> 和 <code>Step 2</code> 的 <code>s[3]</code>，可见 <code>Step 2</code> 必须读取 <code>Step 1</code> 刚写完的 <code>s[1] = 3</code>；若省略两轮之间的 <code>cuda.syncthreads()</code>，线程 3 可能读到旧值 <code>1</code> 导致写后读（RAW）数据竞争。</li>
+</ol>
+<div data-widget="pz-prefix-scan"></div>
+<hr>
+<h2 id="进阶硬件洞察warp-分化bank-conflict-与全量前缀和扩展">进阶硬件洞察：Warp 分化、Bank Conflict 与全量前缀和扩展</h2>
+<p>在 <code>TPB = 8</code> 的教学场景中，单个块还不到 1 个 Warp（32 线程），左对齐、右对齐与折半步长三种树形归约的数值结果完全相同。但当块尺寸扩展到真实 GPU 生产配置（如 <code>TPB = 256</code> 或 <code>512</code>）时，<strong>寻址方式会造成数倍的硬件吞吐差距</strong>。</p>
+<h3 id="1-寻址模式对-warp-分化与-32-bank-冲突的影响">1. 寻址模式对 Warp 分化与 32-Bank 冲突的影响</h3>
+<p>NVIDIA GPU 将片上 Shared Memory 划分为 <strong>32 个等宽存储体（Bank）</strong>，每个 Bank 带宽为每周期 4 字节（32 bit），对于 FP32 数组 <code>cache[k]</code>，元素 $k$ 映射到的物理 Bank 编号为：</p>
+<p>\[\text{bank}(k) = k \bmod 32\]</p>
+<p>当同一 Warp 内的 32 个线程在单条指令中访问不同地址却落入<strong>同一个 Bank</strong> 时，硬件必须将这些请求串行化，产生 <strong>$M$-way Bank Conflict</strong>，吞吐下降为 $1 / M$。对比三种树形归约实现：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">归约寻址模式</th>
+<th style="text-align:left">第 $r$ 轮判断与更新</th>
+<th style="text-align:left">Warp 分化（<code>TPB = 256</code>）</th>
+<th style="text-align:left">Shared Memory Bank 冲突分析</th>
+<th style="text-align:left">能否直接衔接 Blelloch 下扫</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>左对齐交错寻址</strong>（形式 A）</td>
+<td style="text-align:left"><code>stride = 1, 2, 4, ...</code><br><code>if local_i % (2*stride) == 0:</code><br><code>cache[local_i] += cache[local_i + stride]</code></td>
+<td style="text-align:left"><strong>严重分化</strong>：第 1 轮开始，每个 32 线程 Warp 内都有半数偶数活跃、半数奇数掩码屏蔽，且 <code>%</code> 取模指令开销高</td>
+<td style="text-align:left"><strong>无冲突但利用率低</strong>（若按线程索引本身读 <code>local_i</code>，偶数线程落入 16 个不同偶 Bank；但若改写为紧凑线程号 <code>idx = 2 * stride * local_i</code>，步长 $2s$ 将导致 2-way → 4-way → 32-way 严重冲突）</td>
+<td style="text-align:left">需按树结构对应改写下扫</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>右对齐 Blelloch 上扫</strong>（形式 B）</td>
+<td style="text-align:left"><code>stride = 1, 2, 4, ...</code><br><code>if (local_i + 1) % (2*stride) == 0:</code><br><code>cache[local_i] += cache[local_i - stride]</code></td>
+<td style="text-align:left"><strong>同样存在 Warp 内分化</strong>：活跃线程按步长 $2s$ 稀疏分布在各个 Warp 中</td>
+<td style="text-align:left">与形式 A 对称；若将活跃线程压缩为连续 <code>tid</code> 并计算 <code>idx = 2*stride*(tid+1) - 1</code>，步长 $2s$ 会触发最高 32-way Bank Conflict（经典解法为每隔 32 元素插入 1 格 Padding 偏移 <code>idx + (idx &gt;&gt; 5)</code>）</td>
+<td style="text-align:left"><strong>天然支持</strong>：保留完整二叉树部分和，直接接 Down-Sweep</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>顺序折半归约</strong>（Mark Harris 方案）</td>
+<td style="text-align:left"><code>stride = TPB // 2, ..., 1</code><br><code>if local_i &lt; stride:</code><br><code>cache[local_i] += cache[local_i + stride]</code></td>
+<td style="text-align:left"><strong>极低分化</strong>：在 <code>stride &gt;= 32</code> 的全部前期轮次中，前 <code>stride/32</code> 个 Warp <strong>100% 满载</strong>，其余 Warp <strong>100% 跳过</strong>，零 Warp 内分支分化</td>
+<td style="text-align:left"><strong>严格 0-way Bank Conflict</strong>：同一 Warp 内连续线程 $t \in [0, 31]$ 读取 $\text{bank}(t) = t$ 与 $\text{bank}(t + s) = (t + s) \bmod 32$，均为 $\{0..31\}$ 的双射排列</td>
+<td style="text-align:left">不可（只求总和，覆盖了前缀树中间节点）</td>
+</tr>
+</tbody>
+</table></div>
+<div class="takeaway">
+<p><strong>架构权衡准则</strong>：如果你的目标仅仅是求<strong>整块归约总和</strong>（例如 Softmax 分母、LayerNorm 均值/方差、Cross-Entropy Loss 聚合），生产 CUDA 内核优先采用<strong>顺序折半归约</strong>（<code>stride = TPB // 2</code> 向下折半，并在 <code>stride &lt; 32</code> 后改用无共享内存开销的 Warp Shuffle 指令 <code>__shfl_down_sync</code>）；如果你的目标是输出<strong>每个位置的完整前缀和</strong>（例如基数排序 Radix Sort、稀疏矩阵压缩流式过滤 Stream Compaction），则必须使用 <strong>Blelloch 上扫 + 下扫</strong>并配合 Bank Padding 消除冲突。</p>
+</div>
+<h3 id="2-扩展推导从-puzzle-12-补完真正的全量-prefix-sumblelloch-下扫">2. 扩展推导：从 Puzzle 12 补完真正的全量 Prefix Sum（Blelloch 下扫）</h3>
+<details><summary>展开推导：如何在本题上扫结果之上增加 Down-Sweep 得到完整排他前缀和</summary>
+<p>以上述交互模拟器中的数组 $a = [2, 1, 3, 4, 1, 2, 5, 1]$ 为例，Up-Sweep（Step 3）结束时共享内存状态为：</p>
+<p>\[\text{cache} = [2,\; 3,\; 3,\; 10,\; 1,\; 3,\; 5,\; \mathbf{19}]\]</p>
+<p>要得到长度 8 的<strong>排他前缀和</strong>（Exclusive Prefix Sum，即 $y[k] = \sum_{u < k} a[u]$），只需紧接执行对称的 <strong>Down-Sweep 阶段</strong>：</p>
+<ol>
+<li><strong>根节点清零</strong>：将 <code>cache[B - 1]</code> 置为加法单位元 <code>0</code>（原总和 <code>19</code> 可先写入 <code>out[blockIdx.x]</code> 供跨块累加）：
+\[\text{cache} = [2,\; 3,\; 3,\; 10,\; 1,\; 3,\; 5,\; \mathbf{0}]\]</li>
+<li><strong>自顶向下逐层回传</strong>：令步长 <code>stride</code> 从 $B / 2 = 4$ 逐轮折半至 $1$；每个满足 <code>(local_i + 1) % (2 * stride) == 0</code> 的线程对节点 <code>R = local_i</code> 与左子节点 <code>L = local_i - stride</code> 执行“<strong>左换旧根，右加旧左</strong>”操作：<pre><code class="hljs language-python">tmp = cache[L]
+cache[L] = cache[R]
+cache[R] = cache[R] + tmp
+</code></pre>
+<ul>
+<li><strong><code>stride = 4</code></strong>（<code>L=3, R=7</code>）：<code>tmp = 10</code> → <code>cache[3] = 0</code>，<code>cache[7] = 0 + 10 = 10</code>：
+<code>[2, 3, 3, 0, 1, 3, 5, 10]</code></li>
+<li><strong><code>stride = 2</code></strong>（<code>(1, 3)</code> 与 <code>(5, 7)</code>）：
+<ul>
+<li><code>cache[1] = 0, cache[3] = 0 + 3 = 3</code></li>
+<li><code>cache[5] = 10, cache[7] = 10 + 3 = 13</code>
+→ <code>[2, 0, 3, 3, 1, 10, 5, 13]</code></li>
+</ul>
+</li>
+<li><strong><code>stride = 1</code></strong>（<code>(0,1), (2,3), (4,5), (6,7)</code>）：
+<ul>
+<li><code>cache[0]=0, cache[1]=2</code>；<code>cache[2]=3, cache[3]=6</code>；<code>cache[4]=10, cache[5]=11</code>；<code>cache[6]=13, cache[7]=18</code>
+→ <strong><code>[0, 2, 3, 6, 10, 11, 13, 18]</code></strong></li>
+</ul>
+</li>
+</ul>
+</li>
+</ol>
+<p>逐项核对：</p>
+<ul>
+<li>$y[0] = 0$</li>
+<li>$y[1] = 2$</li>
+<li>$y[2] = 2 + 1 = 3$</li>
+<li>$y[3] = 2 + 1 + 3 = 6$</li>
+<li>$y[4] = 2 + 1 + 3 + 4 = 10$</li>
+<li>$y[5] = 10 + 1 = 11$</li>
+<li>$y[6] = 11 + 2 = 13$</li>
+<li>$y[7] = 13 + 5 = 18$（若加上 $a[7] = 1$ 即为包含前缀和末尾的 <code>19</code>）</li>
+</ul>
+<p>总同步深度为 $2 \log_2 B$，总工作量为 $2(B - 1) = O(B)$，完整实现了工作高效的全量并行前缀扫描。</p>
+</details>
+<hr>
+<h2 id="完整参考题解与逐行剖析">完整参考题解与逐行剖析</h2>
+<p>建议先在本地自行补全 <code>sum_test</code>，确保 <strong>Test 1（<code>SIZE = 8</code>）</strong> 与 <strong>Test 2（<code>SIZE = 15</code>）</strong> 同时通过 <code>problem.show()</code> 的连线审计与 <code>problem.check()</code> 的数值校验，再展开下方题解核对细节。</p>
+<details><summary>展开完整参考题解与逐行剖析</summary>
+<h3 id="参考实现-a标准左对齐树形归约verified-solution">参考实现 A：标准左对齐树形归约（Verified Solution）</h3>
+<p>该实现不硬编码轮次数 <code>3</code>，对任意 $2^d$ 大小的 <code>TPB</code> 均通用，且完整兼容 <code>lib.py</code> 符号追踪器与真实 <code>numba.cuda</code>：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, size: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        cache = cuda.shared.array(TPB, numba.float32)
+        i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
+        local_i = cuda.threadIdx.x
+
+        <span class="hljs-comment"># 1. 全局内存加载至 Shared Memory，尾块越界槽位显式填 0</span>
+        <span class="hljs-keyword">if</span> i &lt; size:
+            cache[local_i] = a[i]
+        <span class="hljs-keyword">else</span>:
+            cache[local_i] = <span class="hljs-number">0</span>
+        cuda.syncthreads()
+
+        <span class="hljs-comment"># 2. 并行树形归约：stride = 1, 2, 4（共 log2(TPB) 轮）</span>
+        stride = <span class="hljs-number">1</span>
+        <span class="hljs-keyword">while</span> stride &lt; TPB:
+            <span class="hljs-keyword">if</span> local_i % (<span class="hljs-number">2</span> * stride) == <span class="hljs-number">0</span>:
+                cache[local_i] += cache[local_i + stride]
+            cuda.syncthreads()
+            stride *= <span class="hljs-number">2</span>
+
+        <span class="hljs-comment"># 3. 每块由 0 号局部线程将块总和写入对应的 out[blockIdx.x]</span>
+        <span class="hljs-keyword">if</span> local_i == <span class="hljs-number">0</span>:
+            out[cuda.blockIdx.x] = cache[<span class="hljs-number">0</span>]
+
+    <span class="hljs-keyword">return</span> call
+</code></pre>
+<h3 id="逐行机制剖析">逐行机制剖析</h3>
+<ol>
+<li><strong>阶段一：协作加载与单位元填充（<code>if i &lt; size ... else: cache[local_i] = 0</code>）</strong>
+<ul>
+<li>每个有效线程仅执行 <strong>1 次 Global Read</strong>，把 <code>a[i]</code> 搬入片上共享内存 <code>cache[local_i]</code>。</li>
+<li>在 Test 2（<code>SIZE = 15, TPB = 8</code>）中，Block 1 的 <code>local_i = 7</code> 对应全局坐标 <code>i = 15 &gt;= 15</code>。显式写入 <code>cache[7] = 0</code> 保证了随后 <code>stride = 1</code> 时 <code>local_i = 6</code> 读取 <code>cache[7]</code> 读到确定的加法单位元 <code>0</code>，而非残留脏数据。</li>
+<li>紧接的 <code>cuda.syncthreads()</code> 位于 <code>if/else</code> 之外，确保块内全部 8 个线程完成加载后才进入归约树。在 <code>lib.py</code> 中，这次屏障将初始表推进为已同步版本 <code>S0'</code>。</li>
+</ul>
+</li>
+<li><strong>阶段二：倍增步长树形合并（<code>while stride &lt; TPB:</code>）</strong>
+<ul>
+<li><strong>第 1 轮（<code>stride = 1</code>）</strong>：满足 <code>local_i % 2 == 0</code> 的 4 个线程（<code>0, 2, 4, 6</code>）并行执行 <code>cache[0] += cache[1]</code>、<code>cache[2] += cache[3]</code>、<code>cache[4] += cache[5]</code>、<code>cache[6] += cache[7]</code>。随后全体线程执行 <code>cuda.syncthreads()</code>（<code>lib.py</code> 推进至 <code>S0''</code>）。</li>
+<li><strong>第 2 轮（<code>stride = 2</code>）</strong>：满足 <code>local_i % 4 == 0</code> 的 2 个线程（<code>0, 4</code>）并行执行 <code>cache[0] += cache[2]</code>、<code>cache[4] += cache[6]</code>。随后全体线程同步（<code>S0'''</code>）。</li>
+<li><strong>第 3 轮（<code>stride = 4</code>）</strong>：满足 <code>local_i % 8 == 0</code> 的 1 个线程（<code>0</code>）执行 <code>cache[0] += cache[4]</code>。随后全体线程同步（<code>S0''''</code>）。</li>
+<li>轮次结束时 <code>stride = 8</code>，退出 <code>while</code> 循环。注意：<code>cuda.syncthreads()</code> 必须严格位于 <code>if local_i % (2 * stride) == 0:</code> <strong>之外</strong>，保证未参与加法的线程同样抵达屏障，彻底杜绝死锁。</li>
+</ul>
+</li>
+<li><strong>阶段三：单线程写回块总和（<code>if local_i == 0: out[cuda.blockIdx.x] = cache[0]</code>）</strong>
+<ul>
+<li>仅 <code>local_i == 0</code> 的线程执行 <strong>1 次 Global Write</strong>，将 <code>cache[0]</code> 写入当前块专属输出位 <code>out[cuda.blockIdx.x]</code>（Block 0 写 <code>out[0] = 28.0</code>，Block 1 写 <code>out[1] = 77.0</code>），彻底避免块内多线程重复写同一全局地址的竞态。</li>
+</ul>
+</li>
+</ol>
+<h3 id="等价验证变体">等价验证变体</h3>
+<p><strong>变体 B · 右对齐 Blelloch 上扫（与本页交互模拟器 <code>pz-prefix-scan</code> 完全逐格对应）</strong>：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, size: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        cache = cuda.shared.array(TPB, numba.float32)
+        i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
+        local_i = cuda.threadIdx.x
+
+        <span class="hljs-keyword">if</span> i &lt; size:
+            cache[local_i] = a[i]
+        <span class="hljs-keyword">else</span>:
+            cache[local_i] = <span class="hljs-number">0</span>
+        cuda.syncthreads()
+
+        stride = <span class="hljs-number">1</span>
+        <span class="hljs-keyword">while</span> stride &lt; TPB:
+            <span class="hljs-keyword">if</span> (local_i + <span class="hljs-number">1</span>) % (<span class="hljs-number">2</span> * stride) == <span class="hljs-number">0</span>:
+                cache[local_i] += cache[local_i - stride]
+            cuda.syncthreads()
+            stride *= <span class="hljs-number">2</span>
+
+        <span class="hljs-keyword">if</span> local_i == TPB - <span class="hljs-number">1</span>:
+            out[cuda.blockIdx.x] = cache[TPB - <span class="hljs-number">1</span>]
+
+    <span class="hljs-keyword">return</span> call
+</code></pre>
+<blockquote>
+<p><strong>边界提示</strong>：变体 B 的写回条件必须是 <code>if local_i == TPB - 1:</code>，<strong>切不可写成 <code>if i &lt; size and local_i == TPB - 1:</code></strong>！因为在 Test 2 的 Block 1 中，<code>local_i = 7</code> 对应的 <code>i = 15</code> 恰好越界，但该线程依然存活并持有整块总和 <code>cache[7] = 77</code>。</p>
+</blockquote>
+<p><strong>变体 C · 顺序折半归约（Bank-Conflict-Free，真实 CUDA 生产推荐写法）</strong>：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, size: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        cache = cuda.shared.array(TPB, numba.float32)
+        i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
+        local_i = cuda.threadIdx.x
+
+        <span class="hljs-keyword">if</span> i &lt; size:
+            cache[local_i] = a[i]
+        <span class="hljs-keyword">else</span>:
+            cache[local_i] = <span class="hljs-number">0</span>
+        cuda.syncthreads()
+
+        stride = TPB // <span class="hljs-number">2</span>
+        <span class="hljs-keyword">while</span> stride &gt; <span class="hljs-number">0</span>:
+            <span class="hljs-keyword">if</span> local_i &lt; stride:
+                cache[local_i] += cache[local_i + stride]
+            cuda.syncthreads()
+            stride //= <span class="hljs-number">2</span>
+
+        <span class="hljs-keyword">if</span> local_i == <span class="hljs-number">0</span>:
+            out[cuda.blockIdx.x] = cache[<span class="hljs-number">0</span>]
+
+    <span class="hljs-keyword">return</span> call
+</code></pre>
+<p>三种实现在 Test 1 与 Test 2 上的 <code>problem.check()</code> 数值输出与 <code>lib.py</code> 单线程访存得分（<code>1 / 1 / 7 / 4</code>）完全一致。</p>
+</details>
+<hr>
+<h2 id="常见错误陷阱与工程排查清单">常见错误、陷阱与工程排查清单</h2>
+<p>并行归约核函数涉及<strong>多轮读写同步</strong>与<strong>跨块非对齐边界</strong>，以下 6 类错误最具隐蔽性（其中多种在 <code>Test 1</code> 或 CPU 模拟器下容易侥幸过关，一上真实 GPU 或 <code>Test 2</code> 立即翻车）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">缺陷类型</th>
+<th style="text-align:left">典型错误写法</th>
+<th style="text-align:left">底层后果与报错症状</th>
+<th style="text-align:left">正确修复方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>1. 条件分支内调用 <code>syncthreads()</code></strong></td>
+<td style="text-align:left">把 <code>cuda.syncthreads()</code> 缩进到 <code>if local_i % (2 * stride) == 0:</code> 或 <code>if i &lt; size:</code> 内部</td>
+<td style="text-align:left">在真实 NVIDIA GPU 上，未进入分支的线程永远不会到达屏障，整个 Block <strong>永久死锁（Deadlock）</strong>；在 <code>lib.py</code> 中各线程 <code>rounds()</code> 不一致导致绘图/连线崩溃</td>
+<td style="text-align:left">屏障必须位于全体线程必经的统一控制流层（<code>while</code> 内、<code>if</code> 外）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2. 漏掉轮间同步或加载后同步</strong></td>
+<td style="text-align:left">只在加载后同步一次，<code>while</code> 循环体内不加 <code>cuda.syncthreads()</code></td>
+<td style="text-align:left">发生严重的写后读（RAW）与读后写（WAR）竞态：快 Warp 在第 2 轮读取到慢 Warp 尚未更新的旧值；<code>lib.py</code> 报错或连线停留在同一时间片</td>
+<td style="text-align:left"><strong>每次共享内存写入之后、下一轮跨线程读取之前</strong>必须插一次 <code>cuda.syncthreads()</code>（共 $1 + \log_2 \text{TPB}$ 次）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>3. 尾块越界槽位未显式清零</strong></td>
+<td style="text-align:left">只写 <code>if i &lt; size: cache[local_i] = a[i]</code>，漏掉 <code>else: cache[local_i] = 0</code></td>
+<td style="text-align:left">在 <code>Test 1</code> 恰好对齐时完全暴露不出来；在真实 GPU 上运行 <code>Test 2</code>（<code>SIZE = 15</code>）时，Block 1 的 <code>cache[7]</code> 残留前序 Block 的未初始化垃圾值，导致 <code>out[1]</code> 随机算错</td>
+<td style="text-align:left">必须显式写 <code>else: cache[local_i] = 0</code> 填入加法单位元</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>4. 写回下标硬编码 <code>out[0]</code></strong></td>
+<td style="text-align:left"><code>if local_i == 0: out[0] = cache[0]</code></td>
+<td style="text-align:left"><code>Test 1</code>（单块）完美通过；<code>Test 2</code>（双块）中 Block 0 与 Block 1 并发覆盖 <code>out[0]</code> 形成跨块写竞争，且 <code>out[1]</code> 始终为 <code>0</code></td>
+<td style="text-align:left">按块编号写回：<code>out[cuda.blockIdx.x] = cache[0]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>5. 归约或写回误套 <code>if i &lt; size:</code></strong></td>
+<td style="text-align:left">整段归约代码放在 <code>if i &lt; size:</code> 内，或右对齐变体写 <code>if i &lt; size and local_i == TPB - 1:</code></td>
+<td style="text-align:left">Block 1 的 <code>local_i = 7</code>（<code>i = 15</code>）跳过屏障导致死锁；右对齐变体中 <code>local_i = 7</code> 跳过写回导致 <code>out[1] == 0</code></td>
+<td style="text-align:left">仅在读取全局数组 <code>a[i]</code> 时使用 <code>if i &lt; size:</code>，其余同步、归约与块结果写回均以 <code>local_i</code> 控制</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>6. 步长错配引发原地覆盖竞态</strong></td>
+<td style="text-align:left">写 <code>if local_i + stride &lt; TPB: cache[local_i] += cache[local_i + stride]</code> 试图直接算全量 Hillis-Steele 扫描</td>
+<td style="text-align:left">同一轮内线程 $t$ 既写 <code>cache[t]</code> 又被线程 $t - s$ 读 <code>cache[t]</code>，属于<strong>就地读写冲突（In-Place WAR Hazard）</strong>；若想实现 Hillis-Steele 必须先将读结果暂存寄存器变量，同步后再写回（或使用双缓冲数组）</td>
+<td style="text-align:left">树形归约通过 <code>local_i % (2 * stride) == 0</code> 或 <code>local_i &lt; stride</code> 保证<strong>读写下标集合严格不相交</strong>，天然无同轮覆盖竞争</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="工程自检问答">工程自检问答</h2>
+<details class="problem-details"><summary>自检 1：如果将输入长度扩展为 SIZE = 1000，块尺寸设为 TPB = 256，需要启动多少个 Block？单块内树形归约需要几轮同步？若要最终得到整个长度 1000 向量的唯一标量总和，下一步应如何组织？</summary><div class="details-body"><ol>
+<li><strong>第一趟网格配置</strong>：
+\[G_1 = \left\lceil \frac{1000}{256} \right\rceil = \left\lfloor \frac{1000 + 255}{256} \right\rfloor = 4\]
+启动 <code>blockspergrid = Coord(4, 1)</code>、<code>threadsperblock = Coord(256, 1)</code>，输出中间向量 <code>out</code> 长度为 <code>4</code>（其中 Block 3 覆盖索引 <code>768..999</code> 共 232 个有效元素，尾部 <code>local_i = 232..255</code> 共 24 格显式填 <code>0</code>）。</li>
+<li><strong>块内同步轮数</strong>：
+加载后需 1 次 <code>syncthreads()</code>，归约树需 $\log_2(256) = 8$ 轮同步，单块共执行 $1 + 8 = 9$ 次 <code>syncthreads()</code>，单线程最多执行 $2 \times 8 + 1 = 17$ 次共享读与 $1 + 8 = 9$ 次共享写。</li>
+<li><strong>跨块汇合为全局标量（两趟分层归约）</strong>：
+CUDA 不提供跨 Block 的内置全局屏障（除非启用 Cooperative Groups）。标准做法是对长度为 4 的中间数组 <code>out</code> <strong>再次启动同一个归约核函数</strong>（<code>blockspergrid = Coord(1, 1)</code>，<code>size = 4</code>），即可在单块内将 4 个局部和归约为最终标量总和；或者当块数极小（如 $G_1 = 4$）时，亦可在主机端或单块原子累加 <code>cuda.atomic.add(final_out, 0, cache[0])</code> 完成收口。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自检 2：在参考实现 A 中，第 1 轮（stride = 1）为什么不会出现“线程 0 修改 cache[0] 时被别的线程读走”或“线程 0 读 cache[1] 时线程 1 正在改 cache[1]”的数据竞争？</summary><div class="details-body"><p>设第 $r$ 轮步长为 $s = 2^{r-1}$，分析所有活跃线程的<strong>写集合</strong> $W_r$ 与<strong>额外读集合</strong> $R_r^{\text{other}}$：</p>
+<ul>
+<li>活跃线程集合为 $A_r = \{t \in [0, B) \mid t \equiv 0 \pmod{2s}\}$。</li>
+<li>每个活跃线程 $t \in A_r$ 读取自身的 $\text{cache}[t]$ 与邻居 $\text{cache}[t + s]$，并只写回 $\text{cache}[t]$。</li>
+<li>因此，本轮所有写地址集合为 $W_r = \{2s \cdot m\}$（均为 $2s$ 的倍数），而所有跨线程读取地址集合为 $R_r^{\text{other}} = \{2s \cdot m + s\}$（模 $2s$ 均余 $s \ne 0$）。</li>
+<li>两集合满足严格不相交条件：
+\[W_r \cap R_r^{\text{other}} = \varnothing\]
+且对不同活跃线程 $t_1 \ne t_2$，写入地址互异。因此同一轮内不存在任何 RAW、WAR 或 WAW 竞争，只需要在<strong>轮与轮之间</strong>插入 <code>cuda.syncthreads()</code>。</li>
+</ul>
+</div></details>
+<details class="problem-details"><summary>自检 3：假设需要在一个非 2 次幂的块尺寸（例如 TPB = 6）上执行并行归约，直接套用 while stride &lt; TPB 会发生什么？该如何修正？</summary><div class="details-body"><ol>
+<li><strong>直接套用的越界故障</strong>：
+若 <code>TPB = 6</code>，在 <code>stride = 2</code> 这一轮，活跃线程 <code>local_i = 4</code>（满足 <code>4 % 4 == 0</code>）会访问 <code>cache[4 + 2] = cache[6]</code>，立即越界崩溃；在 <code>stride = 4</code> 这一轮，<code>local_i = 0</code> 会访问 <code>cache[4]</code>，而若 <code>cache[4]</code> 之前已越界或未合并 <code>cache[5]</code>，结果也会出错。</li>
+<li><strong>两种工程修正策略</strong>：
+<ul>
+<li><strong>策略一（工业界标准）</strong>：强制将线程块尺寸 <code>TPB</code>（或共享内存缓冲区大小）向上取整为 $2$ 的幂 $P = 2^{\lceil \log_2 \text{TPB} \rceil}$（如 <code>6 → 8</code>），超出实际数据范围的槽位按本节方法显式填充 <code>0</code>——这与 Triton 强制要求 <code>tl.arange(0, B)</code> 边长为 $2$ 的幂的底层硬件动机完全一致。</li>
+<li><strong>策略二（加显式右边界检查）</strong>：若硬件或题目固定要求非 $2$ 次幂块长，则在每一轮归约内增加守卫 <code>if local_i % (2 * stride) == 0 and local_i + stride &lt; TPB:</code>，同时确保初始步长与循环终止条件覆盖到 $2^{\lceil \log_2 \text{TPB} \rceil - 1}$。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<hr>
+<h2 id="知识衔接">知识衔接</h2>
+<ul>
+<li><strong>上一步回顾</strong>：<a href="../gpu-p10-dot-product/">GPU Puzzle 10：Dot Product</a>（对比单线程串行归约 $O(\text{TPB})$ 与本题树形归约 $O(\log \text{TPB})$）及 <a href="../gpu-p11-conv1d/">GPU Puzzle 11：1D Convolution</a>（共享内存边界填充）。</li>
+<li><strong>下一步推进</strong>：<a href="../gpu-p13-axis-sum/">GPU Puzzle 13：Axis Sum（批处理二维轴规约）</a>——直接复用本题的共享内存树形归约骨架，并引入 <code>blockIdx.y</code> 对 2D 张量的每一行独立并行求和。</li>
+<li><strong>Triton 块级对照</strong>：<a href="../triton-p07-long-sum/">Triton Puzzle 7：Long Sum（超长维度循环分块规约）</a>——观察 Triton 如何将本页手写的 Shared Memory 归约树与同步屏障封装进单条内置块原语 <code>tl.sum(...)</code>。</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../gpu-p11-conv1d/"><span class="pager-dir">← 上一章 (GPU P11)</span><span class="pager-title">GPU P11：1D Conv</span></a>
+        <a class="pager-card next" href="../gpu-p13-axis-sum/"><span class="pager-dir">下一章 (GPU P13) →</span><span class="pager-title">GPU P13：Axis Sum</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#题目规格张量形状与原版数据流图">题目规格、张量形状与原版数据流图</a></li><li class="toc-h3"><a href="#题目要求">题目要求</a></li><li class="toc-h3"><a href="#双测试用例规格与启动配置">双测试用例规格与启动配置</a></li><li class="toc-h2"><a href="#原版起始代码与测试脚手架">原版起始代码与测试脚手架</a></li><li class="toc-h2"><a href="#硬件坐标归约树数学与复杂度推导">硬件坐标、归约树数学与复杂度推导</a></li><li class="toc-h3"><a href="#1-分块输出长度与跨块区间划分">1. 分块输出长度与跨块区间划分</a></li><li class="toc-h3"><a href="#2-并行树形归约的循环不变式推导">2. 并行树形归约的循环不变式推导</a></li><li class="toc-h3"><a href="#3-工作量-wb-与并行深度-db-的工作高效性证明">3. 工作量 $W(B)$ 与并行深度 $D(B)$ 的工作高效性证明</a></li><li class="toc-h2"><a href="#交互实验逐轮步进观察共享内存归约树">交互实验：逐轮步进观察共享内存归约树</a></li><li class="toc-h2"><a href="#进阶硬件洞察warp-分化bank-conflict-与全量前缀和扩展">进阶硬件洞察：Warp 分化、Bank Conflict 与全量前缀和扩展</a></li><li class="toc-h3"><a href="#1-寻址模式对-warp-分化与-32-bank-冲突的影响">1. 寻址模式对 Warp 分化与 32-Bank 冲突的影响</a></li><li class="toc-h3"><a href="#2-扩展推导从-puzzle-12-补完真正的全量-prefix-sumblelloch-下扫">2. 扩展推导：从 Puzzle 12 补完真正的全量 Prefix Sum（Blelloch 下扫）</a></li><li class="toc-h2"><a href="#完整参考题解与逐行剖析">完整参考题解与逐行剖析</a></li><li class="toc-h3"><a href="#参考实现-a标准左对齐树形归约verified-solution">参考实现 A：标准左对齐树形归约（Verified Solution）</a></li><li class="toc-h3"><a href="#逐行机制剖析">逐行机制剖析</a></li><li class="toc-h3"><a href="#等价验证变体">等价验证变体</a></li><li class="toc-h2"><a href="#常见错误陷阱与工程排查清单">常见错误、陷阱与工程排查清单</a></li><li class="toc-h2"><a href="#工程自检问答">工程自检问答</a></li><li class="toc-h2"><a href="#知识衔接">知识衔接</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

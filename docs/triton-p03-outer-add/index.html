@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Triton Puzzle 3：Outer Vector Add（二维指针广播） · GPU & Triton Puzzles 交互精学版</title>
+  <meta name="description" content="[:, None] 与 [None, :] 升维广播构造 2D 地址网格" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">GPU × Triton Puzzles<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://seanium.github.io/ai-infra-learning-hub/" target="_blank" rel="noopener" aria-label="AI Infra 学习导航" title="AI Infra 学习导航">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="1"/><rect x="2" y="9.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9.5" width="4.5" height="4.5" rx="1"/></svg>
+      </a>
+      <a class="icon-btn" href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">GPU-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">Triton-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/gpu-triton-puzzles-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与执行模型</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">总览</span><span>双轨题库总览</span></a>
+<div class="sidebar-group-title">GPU Puzzles (CUDA 线程级)</div>
+<a class="nav-link" href="../gpu-p01-map/"><span class="nav-part">GPU P01</span><span>GPU P1：Map</span></a>
+<a class="nav-link" href="../gpu-p02-zip/"><span class="nav-part">GPU P02</span><span>GPU P2：Zip</span></a>
+<a class="nav-link" href="../gpu-p03-guards/"><span class="nav-part">GPU P03</span><span>GPU P3：Guards</span></a>
+<a class="nav-link" href="../gpu-p04-map-2d/"><span class="nav-part">GPU P04</span><span>GPU P4：Map 2D</span></a>
+<a class="nav-link" href="../gpu-p05-broadcast/"><span class="nav-part">GPU P05</span><span>GPU P5：Broadcast</span></a>
+<a class="nav-link" href="../gpu-p06-blocks/"><span class="nav-part">GPU P06</span><span>GPU P6：Blocks</span></a>
+<a class="nav-link" href="../gpu-p07-blocks-2d/"><span class="nav-part">GPU P07</span><span>GPU P7：Blocks 2D</span></a>
+<a class="nav-link" href="../gpu-p08-shared/"><span class="nav-part">GPU P08</span><span>GPU P8：Shared</span></a>
+<a class="nav-link" href="../gpu-p09-pooling/"><span class="nav-part">GPU P09</span><span>GPU P9：Pooling</span></a>
+<a class="nav-link" href="../gpu-p10-dot-product/"><span class="nav-part">GPU P10</span><span>GPU P10：Dot Product</span></a>
+<a class="nav-link" href="../gpu-p11-conv1d/"><span class="nav-part">GPU P11</span><span>GPU P11：1D Conv</span></a>
+<a class="nav-link" href="../gpu-p12-prefix-sum/"><span class="nav-part">GPU P12</span><span>GPU P12：Prefix Sum</span></a>
+<a class="nav-link" href="../gpu-p13-axis-sum/"><span class="nav-part">GPU P13</span><span>GPU P13：Axis Sum</span></a>
+<a class="nav-link" href="../gpu-p14-matmul/"><span class="nav-part">GPU P14</span><span>GPU P14：MatMul</span></a>
+<div class="sidebar-group-title">Triton Puzzles (Block 级)</div>
+<a class="nav-link" href="../triton-p01-const-add/"><span class="nav-part">Triton P01</span><span>Triton P1：Const Add</span></a>
+<a class="nav-link" href="../triton-p02-const-add-block/"><span class="nav-part">Triton P02</span><span>Triton P2：Const Block</span></a>
+<a class="nav-link active" href="../triton-p03-outer-add/"><span class="nav-part">Triton P03</span><span>Triton P3：Outer Add</span></a>
+<a class="nav-link" href="../triton-p04-outer-add-block/"><span class="nav-part">Triton P04</span><span>Triton P4：Outer Block</span></a>
+<a class="nav-link" href="../triton-p05-fused-outer-mul/"><span class="nav-part">Triton P05</span><span>Triton P5：Fused Mul</span></a>
+<a class="nav-link" href="../triton-p06-fused-bwd/"><span class="nav-part">Triton P06</span><span>Triton P6：Backward</span></a>
+<a class="nav-link" href="../triton-p07-long-sum/"><span class="nav-part">Triton P07</span><span>Triton P7：Long Sum</span></a>
+<a class="nav-link" href="../triton-p08-long-softmax/"><span class="nav-part">Triton P08</span><span>Triton P8：Long Softmax</span></a>
+<a class="nav-link" href="../triton-p09-flashattn/"><span class="nav-part">Triton P09</span><span>Triton P9：FlashAttn</span></a>
+<a class="nav-link" href="../triton-p10-conv2d/"><span class="nav-part">Triton P10</span><span>Triton P10：Conv2D</span></a>
+<a class="nav-link" href="../triton-p11-matmul/"><span class="nav-part">Triton P11</span><span>Triton P11：MatMul</span></a>
+<a class="nav-link" href="../triton-p12-quant-matmul/"><span class="nav-part">Triton P12</span><span>Triton P12：INT4 GEMM</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Triton P03 · 交互精学版</div>
+        <h1 class="chapter-title">Triton Puzzle 3：Outer Vector Add（二维指针广播）</h1>
+        <p class="chapter-subtitle">[:, None] 与 [None, :] 升维广播构造 2D 地址网格</p>
+        <div class="chapter-meta">
+          <span>原仓库：<a href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">srush/GPU-Puzzles ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">srush/Triton-Puzzles ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>本节将 Triton 编程从一维向量操作推进至<strong>二维张量构造与广播计算</strong>：输入两条长度分别为 $N_0 = 32$ 与 $N_1 = 32$ 的一维浮点向量 $x$、$y$，通过 <code>[:, None]</code> 与 <code>[None, :]</code> 升维广播，在单个 Program 实例内完成二维外积和矩阵 $z \in \mathbb{R}^{N_1 \times N_0}$ 的计算与行主序写回。本题不引入多块切分（$B_0 = N_0,\ B_1 = N_1$），聚焦于 Triton 的二维坐标命名约定、广播张量形状推导与二维线性地址网格构建。</p>
+<h2 id="题目规格与张量布局">题目规格与张量布局</h2>
+<p>给定一维单精度浮点向量 $x \in \mathbb{R}^{N_0}$ 与 $y \in \mathbb{R}^{N_1}$，核函数需满足外积加法规范（Specification）：</p>
+<p>\[z_{j, i} = x_i + y_j \quad \text{for } i = 1 \ldots B_0,\; j = 1 \ldots B_1\]</p>
+<blockquote>
+<p>注：原题公式沿用 1-based 下标 $i = 1 \ldots B_0,\ j = 1 \ldots B_1$；在 Python 与 Triton 零基内存寻址中，对应 $i \in \{0, 1, \dots, B_0 - 1\}$ 与 $j \in \{0, 1, \dots, B_1 - 1\}$。请特别注意输出下标顺序为 $z_{j, i}$：$j$（向量 $y$）对应<strong>行维（轴 0）</strong>，$i$（向量 $x$）对应<strong>列维（轴 1）</strong>。</p>
+</blockquote>
+<p>本题仅使用单个 Program 块轴配置，且块尺寸 <code>B0</code>、<code>B1</code> 分别与向量长度 <code>N0</code>、<code>N1</code> 完全相等。张量形态与测试配置如下表所示：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">规格项</th>
+<th style="text-align:left">参数值 / 形态</th>
+<th style="text-align:left">说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>输入向量 <code>x</code></strong></td>
+<td style="text-align:left"><code>Float32[Tensor, &quot;32&quot;]</code></td>
+<td style="text-align:left">沿列维（轴 1）广播的行向量，长度 $N_0 = 32$，值域 $[-0.5, 0.5)$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>输入向量 <code>y</code></strong></td>
+<td style="text-align:left"><code>Float32[Tensor, &quot;32&quot;]</code></td>
+<td style="text-align:left">沿行维（轴 0）广播的列向量，长度 $N_1 = 32$，值域 $[-0.5, 0.5)$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>输出矩阵 <code>z</code></strong></td>
+<td style="text-align:left"><code>Float32[Tensor, &quot;32 32&quot;]</code></td>
+<td style="text-align:left">形状为 <code>(N1, N0)</code> 的连续行主序二维张量，共 $1024$ 个 FP32 元素</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>参考规范 <code>add_vec_spec</code></strong></td>
+<td style="text-align:left"><code>x[None, :] + y[:, None]</code></td>
+<td style="text-align:left">NumPy/PyTorch 广播外积和，输出 <code>(32, 32)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>尺寸参数 <code>nelem</code></strong></td>
+<td style="text-align:left"><code>{&quot;N0&quot;: 32, &quot;N1&quot;: 32}</code></td>
+<td style="text-align:left"><code>N0</code> 为列宽（<code>x</code> 长度），<code>N1</code> 为行高（<code>y</code> 长度）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>分块参数 <code>B</code>（默认）</strong></td>
+<td style="text-align:left"><code>{&quot;B0&quot;: 32, &quot;B1&quot;: 32}</code></td>
+<td style="text-align:left"><code>test()</code> 检测到 <code>&quot;N1&quot; in nelem</code> 时自动补全默认 <code>&quot;B1&quot;: 32</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>启动网格 <code>grid</code></strong></td>
+<td style="text-align:left"><code>(1, 1, 1)</code></td>
+<td style="text-align:left">$\text{cdiv}(32, 32) = 1$、$\text{cdiv}(32, 32) = 1$，全局仅启动 $1$ 个 Program 实例</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>正确性判据</strong></td>
+<td style="text-align:left"><code>torch.allclose(z, z_, rtol=1e-3, atol=1e-3)</code></td>
+<td style="text-align:left">经 <code>triton_viz</code> 验证零越界读写，且数值与参考规范逐元素一致</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/triton/triton_puzzle_3_outer_vector_add_c20_0.png" alt="Triton Puzzle 3 (Outer Vector Add) 块级数据流示意图：左侧上方为蓝色圆角矩形 x（标有 1）、下方为粉色圆角矩形 y（标有 1），表示两个单块 1D 向量；右侧为绿色二维大矩形 z（标有 1），表示单个 Program 实例将 x 与 y 广播相加后写入完整的二维输出块 z" loading="lazy" /><figcaption>Triton Puzzle 3 (Outer Vector Add) 块级数据流示意图：左侧上方为蓝色圆角矩形 x（标有 1）、下方为粉色圆角矩形 y（标有 1），表示两个单块 1D 向量；右侧为绿色二维大矩形 z（标有 1），表示单个 Program 实例将 x 与 y 广播相加后写入完整的二维输出块 z</figcaption></figure>
+<p>结合上游数据流图，可以提炼出本题的三个结构特征：</p>
+<ul>
+<li><strong>输入 1D、输出 2D</strong>：左侧 <code>x</code>（蓝块）与 <code>y</code>（粉块）均为长度 32 的一维连续向量，分别只需一次 1D <code>tl.load</code> 即可载入片上寄存器；右侧 <code>z</code>（绿块）是 $32 \times 32$ 的二维矩阵，需要一次 2D <code>tl.store</code> 写回。</li>
+<li><strong>单 Program 全覆盖</strong>：三个张量均仅标有编号 <code>1</code>，说明启动网格为 <code>(1, 1, 1)</code>，不存在跨 Program 切分，也无需多块偏移叠加（多块二维网格将在 <a href="../triton-p04-outer-add-block/">Triton Puzzle 4：Outer Vector Add Block</a> 中展开）。</li>
+<li><strong>无尾部填充但暗含轴序陷阱</strong>：虽然 <code>N0 = N1 = 32</code> 呈正方形，使得行步长数值上恰好等于 <code>32</code>，但一旦把 <code>x</code> 与 <code>y</code> 的广播方向写反，输出矩阵就会整体转置而无法通过数值校验。</li>
+</ul>
+<h2 id="原始起始代码与测试框架">原始起始代码与测试框架</h2>
+<p>以下完整保留上游 <code>Triton-Puzzles.ipynb</code>（Cell 21）中 Puzzle 3 的参考规范、起始核函数脚手架与评测调用：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">add_vec_spec</span>(<span class="hljs-params">x: Float32[Tensor, <span class="hljs-string">&quot;32&quot;</span>], y: Float32[Tensor, <span class="hljs-string">&quot;32&quot;</span>]</span>) -&gt; Float32[Tensor, <span class="hljs-string">&quot;32 32&quot;</span>]:
+    <span class="hljs-keyword">return</span> x[<span class="hljs-literal">None</span>, :] + y[:, <span class="hljs-literal">None</span>]
+
+<span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">add_vec_kernel</span>(<span class="hljs-params">x_ptr, y_ptr, z_ptr, N0, N1, B0: tl.constexpr, B1: tl.constexpr</span>):
+    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> add implementation</span>
+    <span class="hljs-keyword">return</span>
+
+test(add_vec_kernel, add_vec_spec, nelem={<span class="hljs-string">&quot;N0&quot;</span>: <span class="hljs-number">32</span>, <span class="hljs-string">&quot;N1&quot;</span>: <span class="hljs-number">32</span>})
+</code></pre>
+<p>评测函数 <code>test(puzzle, puzzle_spec, nelem={}, B={&quot;B0&quot;: 32}, viz=True)</code>（定义于上游 Cell 3）在本题中的执行链路包含四个关键细节：</p>
+<ol>
+<li><strong>自动补全二维块参数 <code>B1</code></strong>：调用处未显式传入 <code>B</code>，函数默认 <code>B = {&quot;B0&quot;: 32}</code>；随后检查 <code>if &quot;N1&quot; in nelem and &quot;B1&quot; not in B: B[&quot;B1&quot;] = 32</code>，自动补齐 <code>B1 = 32</code>。</li>
+<li><strong>三张量自动分配与指针解包</strong>：解析 <code>add_vec_spec</code> 的 <code>jaxtyping</code> 类型标注，依次分配形状为 <code>(32,)</code> 的 <code>x</code>、<code>(32,)</code> 的 <code>y</code> 与 <code>(32, 32)</code> 的 <code>z</code>（均按 <code>torch.rand(*shape) - 0.5</code> 初始化），传入内核时自动解包为三个扁平标量指针 <code>x_ptr</code>、<code>y_ptr</code>、<code>z_ptr</code>。</li>
+<li><strong>三维启动网格计算</strong>：<pre><code class="hljs language-python">grid = <span class="hljs-keyword">lambda</span> meta: (
+    triton.cdiv(nelem[<span class="hljs-string">&quot;N0&quot;</span>], meta[<span class="hljs-string">&quot;B0&quot;</span>]),
+    triton.cdiv(nelem.get(<span class="hljs-string">&quot;N1&quot;</span>, <span class="hljs-number">1</span>), meta.get(<span class="hljs-string">&quot;B1&quot;</span>, <span class="hljs-number">1</span>)),
+    triton.cdiv(nelem.get(<span class="hljs-string">&quot;N2&quot;</span>, <span class="hljs-number">1</span>), meta.get(<span class="hljs-string">&quot;B2&quot;</span>, <span class="hljs-number">1</span>)),
+)
+</code></pre>
+代入 <code>N0 = 32, B0 = 32, N1 = 32, B1 = 32</code>，得到 <code>grid = (1, 1, 1)</code>。</li>
+<li><strong>追踪与校验</strong>：经 <code>triton_viz.trace(&quot;tracer&quot;)(add_vec_kernel)[grid](x, y, z, B0=32, B1=32, N0=32, N1=32)</code> 运行后，核对输出矩阵 <code>z</code> 与 <code>add_vec_spec(x, y)</code> 是否满足 <code>rtol=1e-3, atol=1e-3</code>，并在可视化界面中以蓝色标示 <code>x</code>/<code>y</code> 读取、橙色标示 <code>z</code> 写入。</li>
+</ol>
+<div class="intuition-box">
+<div class="box-label">核心约定：Triton Puzzles 的右到左维度命名（N0 = 列宽，N1 = 行高）</div>
+<p>上游 Notebook 在导言（Cell 4）中明确指出：<strong>PyTorch 张量的索引维度按“列、行、深度”即从右到左（right-to-left）编号</strong>。这一约定贯穿 Puzzle 3 至 Puzzle 12，极易与传统矩阵记号混淆：</p>
+<ul>
+<li><strong>轴 0 参数（<code>N0</code>, <code>B0</code>, <code>pid_0</code>）</strong>：始终绑定张量<strong>最右侧（内层、内存连续）的列维</strong>，即向量 <code>x</code> 的长度与矩阵 <code>z</code> 的列数。</li>
+<li><strong>轴 1 参数（<code>N1</code>, <code>B1</code>, <code>pid_1</code>）</strong>：绑定张量<strong>次右侧（外层）的行维</strong>，即向量 <code>y</code> 的长度与矩阵 <code>z</code> 的行数。</li>
+<li><strong>输出形状与步长</strong>：因此输出张量 <code>z</code> 的 PyTorch 形状为 <code>(N1, N0)</code>——在 Puzzle 3 中为 <code>(32, 32)</code>，在非方阵的 <a href="../triton-p04-outer-add-block/">Triton Puzzle 4</a> 中为 <code>(90, 100)</code>（其中 <code>N0 = 100, N1 = 90</code>）。行主序下，每跳过一行需跨过 <strong><code>N0</code> 个元素</strong>，而非 <code>N1</code> 个元素。</li>
+</ul>
+</div>
+<h2 id="硬件执行模型二维广播与数学推导">硬件执行模型、二维广播与数学推导</h2>
+<h3 id="升维广播代数与二维指针网格构造">升维广播代数与二维指针网格构造</h3>
+<p>在 Triton 中，基地址指针 <code>z_ptr</code> 仅指向 <code>z[0, 0]</code> 的首字节，内核并不感知 PyTorch 张量的二维 <code>shape</code> 与 <code>stride</code> 元数据。要向一块二维矩阵区域发起向量化写回，必须分两步完成：先用 <code>[:, None]</code> 与 <code>[None, :]</code> 构造<strong>二维数据块</strong>，再用同样的广播机制构造<strong>二维指针地址矩阵</strong>（这正是上游 Cell 7 二维访存演示的直接应用）。</p>
+<div class="formula-card">
+<div class="box-label">数学推导：广播外积和、行主序线性化双射、数据复用与 Roofline 分析</div>
+<p><strong>1. 升维切片与广播形状推导</strong></p>
+<p>设片上加载的两个一维块张量为 $\mathbf{x} \in \mathbb{R}^{B_0}$ 与 $\mathbf{y} \in \mathbb{R}^{B_1}$。若直接书写 <code>x + y</code>，当 $B_0 = B_1$ 时执行的是 1D 逐元素加法（输出形状 <code>(B0,)</code>），当 $B_0 \ne B_1$ 时直接触发广播形状不匹配错误。</p>
+<p>利用 <code>None</code>（等价于 <code>tl.newaxis</code>）插入长度为 1 的虚拟轴：</p>
+<p>\[\mathbf{x}[\text{None}, :] \in \mathbb{R}^{1 \times B_0}, \qquad \mathbf{y}[:, \text{None}] \in \mathbb{R}^{B_1 \times 1}\]</p>
+<p>按 NumPy/Triton 广播规则，逐维取两者长度的较大值，长度为 $1$ 的轴沿另一张量的对应长度逻辑展开（零显存拷贝）：</p>
+<p>\[(1, B_0) \oplus (B_1, 1) \longrightarrow \big(\max(1, B_1),\; \max(B_0, 1)\big) = (B_1, B_0)\]</p>
+<p>对任意位置 $(j, i) \in \{0, \dots, B_1 - 1\} \times \{0, \dots, B_0 - 1\}$，广播加法逐元素展开为：</p>
+<p>\[Z_{j, i} = (\mathbf{x}[\text{None}, :])_{0, i} + (\mathbf{y}[:, \text{None}])_{j, 0} = x_i + y_j\]</p>
+<p>以 $B_0 = B_1 = 3$ 为例显式展开该二维外积和矩阵：</p>
+<p>\[Z = \begin{bmatrix} x_0 & x_1 & x_2 \\ x_0 & x_1 & x_2 \\ x_0 & x_1 & x_2 \end{bmatrix} + \begin{bmatrix} y_0 & y_0 & y_0 \\ y_1 & y_1 & y_1 \\ y_2 & y_2 & y_2 \end{bmatrix} = \begin{bmatrix} x_0 + y_0 & x_1 + y_0 & x_2 + y_0 \\ x_0 + y_1 & x_1 + y_1 & x_2 + y_1 \\ x_0 + y_2 & x_1 + y_2 & x_2 + y_2 \end{bmatrix}\]</p>
+<p>可见同一行 $j$ 共享 $y_j$、沿列遍历 $x_i$；同一列 $i$ 共享 $x_i$、沿行遍历 $y_j$。</p>
+<p><strong>2. 行主序线性化偏移矩阵与双射性验证</strong></p>
+<p>PyTorch 连续二维张量 <code>z</code>（形状 <code>(N1, N0)</code>）采用 C 语言<strong>行主序</strong>（Row-Major）存储：内层列维（长度 $N_0$）步长为 $s_1 = 1$，外层行维（长度 $N_1$）每增加 $1$ 行需跨过整行 $N_0$ 个元素，故步长为 $s_0 = N_0$。元素 $z_{j, i}$ 相对于首地址的线性元素偏移为：</p>
+<p>\[\text{off}_z(j, i) = j \cdot s_0 + i \cdot s_1 = j \cdot N_0 + i\]</p>
+<p>在 Triton 中，先生成两条 1D 整数偏移向量：</p>
+<p>\[\mathbf{o}_x = \text{tl.arange}(0, B_0) = [0, 1, \dots, B_0 - 1], \qquad \mathbf{o}_y = \text{tl.arange}(0, B_1) = [0, 1, \dots, B_1 - 1]\]</p>
+<p>借助同一套广播语法即可直接构造形状为 $(B_1, B_0)$ 的二维元素偏移矩阵 $\mathbf{O}_z$：</p>
+<p>\[\mathbf{O}_z = \mathbf{o}_y[:, \text{None}] \cdot N_0 + \mathbf{o}_x[\text{None}, :] \in \mathbb{Z}^{B_1 \times B_0}\]</p>
+<p>设 <code>z_ptr</code> 的物理显存基地址为 $\text{base}_z$，单精度浮点字节宽度 $w = 4\text{ B}$，则槽位 $(j, i)$ 的物理字节地址为：</p>
+<p>\[\text{addr}_z(j, i) = \text{base}_z + \big(j \cdot N_0 + i\big) \cdot w = \text{base}_z + 4(j \cdot N_0 + i)\]</p>
+<p>代入本题条件 $B_0 = N_0 = 32$、$B_1 = N_1 = 32$ 验证边界双射性：</p>
+<ul>
+<li>最小元素偏移：$\text{off}_z(0, 0) = 0 \cdot 32 + 0 = 0$；</li>
+<li>最大元素偏移：$\text{off}_z(31, 31) = 31 \cdot 32 + 31 = 992 + 31 = 1023 = N_1 N_0 - 1$；</li>
+<li>唯一偏移总数：由带余除法唯一性（对任意 $0 \le k < N_1 N_0$，存在唯一 $j = \lfloor k / N_0 \rfloor$ 与 $i = k \bmod N_0$），$\mathbf{O}_z$ 严格构成 $\{0, \dots, 31\}^2 \to \{0, \dots, 1023\}$ 的双射，无越界槽位、无地址重叠写冲突。</li>
+</ul>
+<p><strong>3. 合并访存（Coalescing）、片上数据复用与寄存器占用</strong></p>
+<ol>
+<li><strong>向量化合并读/写</strong>：
+<ul>
+<li>加载 <code>x</code> 与 <code>y</code> 各读取 $32 \times 4\text{ B} = 128\text{ B}$ 连续显存，分别命中<strong>单次 128 字节 L1 Cache Line 合并事务</strong>。</li>
+<li>写回 <code>z</code> 时，固定任意行 $j$，相邻列槽位的字节地址增量为：
+\[\Delta_i \text{addr}_z = \text{addr}_z(j, i + 1) - \text{addr}_z(j, i) = 4\text{ B}\]
+每行 $32$ 个元素严格占据连续 $128\text{ B}$，编译器将其降低为 $32$ 条满效率的 128 字节合并存储事务（总写入 $4096\text{ B} = 4\text{ KiB}$）。</li>
+</ul>
+</li>
+<li><strong>片上广播复用倍率</strong>：
+<ul>
+<li>若在 HBM 中先把 <code>x</code> 和 <code>y</code> 物化为两张 $(N_1, N_0)$ 矩阵再相加，需读取 $2 N_1 N_0 \cdot 4\text{ B}$；而本核函数将 $x$、$y$ 载入片上寄存器后复用 $B_1$ 次与 $B_0$ 次，HBM 读取压缩倍率为：
+\[R_{\text{read}} = \frac{2 N_1 N_0}{N_0 + N_1}\]
+代入 $N_0 = N_1 = 32$ 得 $R_{\text{read}} = \frac{2 \times 1024}{64} = 32\times$（HBM 读取量由 $8192\text{ B}$ 降至 $256\text{ B}$）。</li>
+</ul>
+</li>
+<li><strong>片上寄存器足迹</strong>：
+<ul>
+<li>二维结果块 <code>z</code> 占 $32 \times 32 \times 4\text{ B} = 4096\text{ B}$（$1024$ 个 32 位寄存器），在 Triton 默认 <code>num_warps = 4</code>（$128$ 个物理线程）下，每线程仅分摊 $1024 / 128 = 8$ 个浮点寄存器，远低于现代 SM 单线程 255 个寄存器的硬件上限。但若直接把单块扩展到 $N_0 = N_1 = 1024$，仅 <code>z</code> 就需要 $4\text{ MiB}$ 寄存器，将瞬间撑爆整颗 SM 的 $256\text{ KiB}$ 寄存器文件——这正是 <a href="../triton-p04-outer-add-block/">Triton Puzzle 4</a> 必须引入 2D 分块的硬件根因。</li>
+</ul>
+</li>
+</ol>
+<p><strong>4. 算术强度（Arithmetic Intensity）与写带宽瓶颈</strong></p>
+<p>总浮点运算量为 $\text{FLOPs} = N_0 N_1$；总片外 HBM 流量包含读 $x$（$4 N_0\text{ B}$）、读 $y$（$4 N_1\text{ B}$）与写 $z$（$4 N_0 N_1\text{ B}$）：</p>
+<p>\[\text{Bytes}_{\text{HBM}} = 4\big(N_0 + N_1 + N_0 N_1\big)\]</p>
+<p>算术强度为：</p>
+<p>\[\text{AI} = \frac{N_0 N_1}{4(N_0 + N_1 + N_0 N_1)} = \frac{1}{4\left(1 + \frac{1}{N_1} + \frac{1}{N_0}\right)}\]</p>
+<p>代入 $N_0 = N_1 = 32$：</p>
+<p>\[\text{AI} = \frac{1024}{4 \times (32 + 32 + 1024)} = \frac{1024}{4352} = \frac{4}{17} \approx 0.235\;\text{FLOP/B}\]</p>
+<p>当 $N_0, N_1 \to \infty$ 时，$\text{AI} \to 0.25\;\text{FLOP/B}$。相较于 <a href="../triton-p01-const-add/">Triton Puzzle 1</a> 的 $0.125\;\text{FLOP/B}$，片上广播几乎抹平了输入读取成本，使算术强度接近翻倍；但输出矩阵 $z$ 本身必须完整写回 HBM，决定了外积加依然是<strong>写带宽受限</strong>（Write Memory-Bound）算子——唯有把后续逐元素算子（如 ReLU）在寄存器内原地融合（见 <a href="../triton-p05-fused-outer-mul/">Triton Puzzle 5</a>），才能进一步减少全局写回次数。</p>
+</div>
+<h3 id="交互实验2d-偏移矩阵与行步长敏感性验证">交互实验：2D 偏移矩阵与行步长敏感性验证</h3>
+<p>使用下方 Triton 二维偏移与掩码模拟器（底层采用 $2 \times 4$ 块演示行主序偏移构造；请注意该控件沿用常规“行×列”记号，其中<strong>有效列数</strong>对应本题的列宽 <code>N0</code>、<strong>有效行数</strong>对应本题的行高 <code>N1</code>，两者底层的行主序代数 <code>row[:, None] * 列宽 + col[None, :]</code> 完全一致），按以下步骤观察关键现象：</p>
+<ul>
+<li><strong>实验 1（复现本题单块满载 2D 地址网格）</strong>：将 <code>Program ID</code> 设为 <code>(0, 0)</code>，<code>有效行数</code> 设为 <code>2</code>，<code>有效列数</code> 设为 <code>4</code>。观察 <code>off_0 = [0, 1]</code> 与 <code>off_1 = [0..3]</code> 广播生成的二维地址网格：第 0 行为 <code>ptr+0</code> 至 <code>ptr+3</code>，第 1 行为 <code>ptr+4</code> 至 <code>ptr+7</code>，有效访存占比 <code>100%</code>（<code>8/8</code>），且同一行内地址严格步长 $+1$ 连续（对应 GPU 合并写回）。</li>
+<li><strong>实验 2（验证行步长必须乘整张矩阵列宽而非块宽）</strong>：保持 <code>Program ID = (0, 0)</code> 与 <code>有效行数 = 2</code>，将 <code>有效列数</code> 从 <code>4</code> 拉大到 <code>6</code>。观察第 0 行保持 <code>ptr+0..ptr+3</code> 不变，而第 1 行立即从 <code>ptr+4..ptr+7</code> 跳变为 <code>ptr+6..ptr+9</code>——因为每行完整宽度变为 $6$，跳过第 0 行必须跨过 <code>列宽 = 6</code>（而非块宽 <code>4</code>）。</li>
+<li><strong>实验 3（预演 Puzzle 4 的二维网格与双维联合掩码）</strong>：将 <code>有效行数</code> 设为 <code>3</code>、<code>有效列数</code> 设为 <code>5</code>，依次拖动 <code>Program ID</code> 遍历 <code>(0, 0) → (0, 1) → (1, 0) → (1, 1)</code>，观察当张量大于单块时，行边界与列边界如何通过逻辑与 <code>&amp;</code> 共同裁切越界槽位。</li>
+</ul>
+<div class="interactive-widget" data-widget="pz-triton-mask"></div>
+<h3 id="跨范式对照triton-puzzle-3-vs-gpu-puzzle-5">跨范式对照：Triton Puzzle 3 vs GPU Puzzle 5</h3>
+<p>将本题与 CUDA 轨道的对应广播题 <a href="../gpu-p05-broadcast/">GPU Puzzle 5：Broadcast</a> 对比，能清晰看到<strong>块级广播</strong>与<strong>线程级显式 Stride-0 索引</strong>的本质差异：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left">Triton Puzzle 3（Triton · 块级 SPMD）</th>
+<th style="text-align:left">GPU Puzzle 5（Numba CUDA · 线程级 SIMT）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>输入形态</strong></td>
+<td style="text-align:left">1D 向量 <code>x:(32)</code> 与 <code>y:(32)</code></td>
+<td style="text-align:left">2D 单轴张量 <code>a:(2, 1)</code> 与 <code>b:(1, 2)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>并行抽象单位</strong></td>
+<td style="text-align:left">单个 Program 实例整块处理 $32 \times 32 = 1024$ 个输出</td>
+<td style="text-align:left">每个标量线程 <code>(threadIdx.x, threadIdx.y)</code> 计算 $1$ 个标量元素</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>广播实现方式</strong></td>
+<td style="text-align:left">块级升维 <code>x[None, :] + y[:, None]</code>，由编译器调度片上寄存器复用</td>
+<td style="text-align:left">线程级零步长下标 <code>a[local_i, 0] + b[0, local_j]</code>，依赖 L1 缓存广播复用</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>输出寻址方式</strong></td>
+<td style="text-align:left">显式行主序指针网格 <code>z_ptr + off_y[:, None] * N0 + off_x[None, :]</code></td>
+<td style="text-align:left">框架封装二维数组下标 <code>out[local_i, local_j]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>HBM 读取语义</strong></td>
+<td style="text-align:left">显式仅加载一次 <code>x</code>（32 元素）与一次 <code>y</code>（32 元素）</td>
+<td style="text-align:left">每个活跃线程各自发出标量读指令，靠硬件 Warp 广播/缓存合并</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>轴顺序约定</strong></td>
+<td style="text-align:left">右到左：<code>x</code> 沿列维（<code>N0</code>），<code>y</code> 沿行维（<code>N1</code>），<code>z</code> 形状 <code>(N1, N0)</code></td>
+<td style="text-align:left"><code>i = threadIdx.x</code> 对应 <code>a</code> 行维，<code>j = threadIdx.y</code> 对应 <code>b</code> 列维</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="参考题解与逐行剖析">参考题解与逐行剖析</h2>
+<p>在展开参考代码前，先确认三个核心问题：两条 1D 偏移向量长度分别取哪个 <code>constexpr</code>？计算 <code>z</code> 时 <code>x</code> 和 <code>y</code> 各自在哪个轴插 <code>None</code>？构造 <code>off_z</code> 时行偏移 <code>off_y[:, None]</code> 应当乘以 <code>N0</code> 还是 <code>N1</code>？</p>
+<details><summary>展开完整参考题解与逐行剖析</summary>
+<h3 id="完整参考代码标准解">完整参考代码（标准解）</h3>
+<pre><code class="hljs language-python"><span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">add_vec_kernel</span>(<span class="hljs-params">x_ptr, y_ptr, z_ptr, N0, N1, B0: tl.constexpr, B1: tl.constexpr</span>):
+    <span class="hljs-comment"># 1. 生成列维偏移 off_x (长度 B0) 与行维偏移 off_y (长度 B1)</span>
+    off_x = tl.arange(<span class="hljs-number">0</span>, B0)
+    off_y = tl.arange(<span class="hljs-number">0</span>, B1)
+    <span class="hljs-comment"># 2. 按行主序构造 (B1, B0) 二维线性元素偏移矩阵：行号 * 列宽(N0) + 列号</span>
+    off_z = off_y[:, <span class="hljs-literal">None</span>] * N0 + off_x[<span class="hljs-literal">None</span>, :]
+
+    <span class="hljs-comment"># 3. 分别加载 1D 向量 x 与 y 到片上寄存器</span>
+    x = tl.load(x_ptr + off_x)
+    y = tl.load(y_ptr + off_y)
+    <span class="hljs-comment"># 4. 升维广播计算 (1, B0) + (B1, 1) -&gt; (B1, B0)</span>
+    z = x[<span class="hljs-literal">None</span>, :] + y[:, <span class="hljs-literal">None</span>]
+
+    <span class="hljs-comment"># 5. 通过 2D 指针矩阵一次性合并写回输出张量 z</span>
+    tl.store(z_ptr + off_z, z)
+</code></pre>
+<p><strong>工程防御写法（附带 1D 与 2D 联合掩码）</strong>：本题保证 <code>B0 == N0</code> 且 <code>B1 == N1</code>，省略 <code>mask</code> 可完全通过 <code>test()</code> 与 <code>triton_viz</code>。若要兼容任意 $N_0 \le B_0$、$N_1 \le B_1$ 的非满块输入（并平滑过渡至 <a href="../triton-p04-outer-add-block/">Triton Puzzle 4</a>），推荐写成带完整边界掩码的版本：</p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">add_vec_kernel</span>(<span class="hljs-params">x_ptr, y_ptr, z_ptr, N0, N1, B0: tl.constexpr, B1: tl.constexpr</span>):
+    off_x = tl.arange(<span class="hljs-number">0</span>, B0)
+    off_y = tl.arange(<span class="hljs-number">0</span>, B1)
+    off_z = off_y[:, <span class="hljs-literal">None</span>] * N0 + off_x[<span class="hljs-literal">None</span>, :]
+
+    mask_x = off_x &lt; N0
+    mask_y = off_y &lt; N1
+    mask_z = mask_y[:, <span class="hljs-literal">None</span>] &amp; mask_x[<span class="hljs-literal">None</span>, :]
+
+    x = tl.load(x_ptr + off_x, mask=mask_x, other=<span class="hljs-number">0.0</span>)
+    y = tl.load(y_ptr + off_y, mask=mask_y, other=<span class="hljs-number">0.0</span>)
+    z = x[<span class="hljs-literal">None</span>, :] + y[:, <span class="hljs-literal">None</span>]
+
+    tl.store(z_ptr + off_z, z, mask=mask_z)
+</code></pre>
+<h3 id="逐行-ir-类型张量形态与执行剖析">逐行 IR 类型、张量形态与执行剖析</h3>
+<p>以默认测试配置 <code>N0 = 32, N1 = 32, B0 = 32, B1 = 32, grid = (1, 1, 1)</code> 运行时，唯一 Program 实例的逐行静态类型与底层行为如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">代码语句</th>
+<th style="text-align:left">逻辑形状</th>
+<th style="text-align:left">Triton IR 静态类型</th>
+<th style="text-align:left">硬件 / 解释器执行行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>off_x = tl.arange(0, B0)</code></td>
+<td style="text-align:left"><code>(32,)</code></td>
+<td style="text-align:left"><code>tensor&lt;32xi32&gt;</code></td>
+<td style="text-align:left">片上生成列索引 <code>[0, 1, ..., 31]</code>，零显存流量</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>off_y = tl.arange(0, B1)</code></td>
+<td style="text-align:left"><code>(32,)</code></td>
+<td style="text-align:left"><code>tensor&lt;32xi32&gt;</code></td>
+<td style="text-align:left">片上生成行索引 <code>[0, 1, ..., 31]</code>，零显存流量</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>off_z = off_y[:, None] * N0 + off_x[None, :]</code></td>
+<td style="text-align:left"><code>(32, 32)</code></td>
+<td style="text-align:left"><code>tensor&lt;32x32xi32&gt;</code></td>
+<td style="text-align:left"><code>(32, 1)</code> 乘标量 <code>N0</code> 后与 <code>(1, 32)</code> 广播相加，得到行主序偏移矩阵 <code>0..1023</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>x = tl.load(x_ptr + off_x)</code></td>
+<td style="text-align:left"><code>(32,)</code></td>
+<td style="text-align:left"><code>tensor&lt;32xf32&gt;</code></td>
+<td style="text-align:left">发射 1 次 128 B 合并全局读，将 <code>x[0..31]</code> 载入片上寄存器；<code>triton-viz</code> 标为蓝色</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>y = tl.load(y_ptr + off_y)</code></td>
+<td style="text-align:left"><code>(32,)</code></td>
+<td style="text-align:left"><code>tensor&lt;32xf32&gt;</code></td>
+<td style="text-align:left">发射 1 次 128 B 合并全局读，将 <code>y[0..31]</code> 载入片上寄存器；<code>triton-viz</code> 标为蓝色</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>z = x[None, :] + y[:, None]</code></td>
+<td style="text-align:left"><code>(32, 32)</code></td>
+<td style="text-align:left"><code>tensor&lt;32x32xf32&gt;</code></td>
+<td style="text-align:left">寄存器内隐式广播，完成 $1024$ 次并行 FP32 加法，不产生任何片外显存访问</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>tl.store(z_ptr + off_z, z)</code></td>
+<td style="text-align:left">无返回值</td>
+<td style="text-align:left"><code>void</code></td>
+<td style="text-align:left">按 32 条连续 128 B 合并写事务将 <code>z</code> 写入 <code>z_ptr + 0..1023</code>；<code>triton-viz</code> 标为橙色</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="为什么-offz-必须乘以运行期变量-n0而不是编译期常量-b0">为什么 <code>off_z</code> 必须乘以运行期变量 <code>N0</code>，而不是编译期常量 <code>B0</code>？</h3>
+<p>在本题中 <code>N0 == B0 == 32</code>，写 <code>off_y[:, None] * B0 + off_x[None, :]</code> 碰巧能通过当前测试用例。但这属于<strong>隐藏的内存步长 Bug</strong>：</p>
+<ul>
+<li>行主序矩阵第 $j$ 行的起始位置取决于<strong>整张物理张量在显存中的真实列数 <code>N0</code></strong>（即行步长 <code>stride_0</code>），而与内核分块宽度 <code>B0</code> 无关。</li>
+<li>一旦进入 <a href="../triton-p04-outer-add-block/">Triton Puzzle 4</a>（<code>N0 = 100, B0 = 32</code>）或任何非对齐尺寸（如 <code>N0 = 20, B0 = 32</code>），用 <code>B0</code> 代替 <code>N0</code> 会使第 1 行从错误的地址开始覆写第 0 行或留下空洞，直接导致数据损坏。因此从本题开始就应严格养成用真实张量步长 <code>N0</code> 计算行偏移的习惯。</li>
+</ul>
+</details>
+<h2 id="常见错误与工程陷阱">常见错误与工程陷阱</h2>
+<p>从 1D 单块向量跨越到 2D 广播与指针矩阵时，以下 6 类错误最为高频：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">陷阱类别</th>
+<th style="text-align:left">典型错误写法</th>
+<th style="text-align:left">底层根因与报错表现</th>
+<th style="text-align:left">正确做法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>广播轴颠倒（矩阵转置错误）</strong></td>
+<td style="text-align:left"><code>z = x[:, None] + y[None, :]</code></td>
+<td style="text-align:left">计算出 $z_{j, i} = x_j + y_i$，正好是规范 $x_i + y_j$ 的转置；<code>triton-viz</code> 无越界报错，但 <code>torch.allclose</code> 必然返回 <code>False</code></td>
+<td style="text-align:left">严格对照 <code>add_vec_spec</code>：<code>x</code> 沿列维展开用 <code>x[None, :]</code>，<code>y</code> 沿行维展开用 <code>y[:, None]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>漏写升维切片（1D 误相加）</strong></td>
+<td style="text-align:left"><code>z = x + y</code></td>
+<td style="text-align:left"><code>x</code> 与 <code>y</code> 均为 <code>(32,)</code>，相加得 1D 向量 <code>(32,)</code>；传入 <code>tl.store(z_ptr + off_z, z)</code> 时因指针形状 <code>(32, 32)</code> 与值形状 <code>(32,)</code> 不兼容直接报编译错误（或隐式广播出错误结果）</td>
+<td style="text-align:left">显式插入轴维度：<code>x[None, :] + y[:, None]</code>，确保 <code>z</code> 静态形状与 <code>off_z</code> 同为 <code>(B1, B0)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>行步长写错（乘 <code>N1</code> 或 <code>B0</code>）</strong></td>
+<td style="text-align:left"><code>off_y[:, None] * N1 + off_x[None, :]</code> 或 <code>* B0</code></td>
+<td style="text-align:left">在 <code>32×32</code> 方阵下错误会被掩盖；一旦矩阵变为非方阵或 $B_0 < N_0$，每行起始地址错位，引发跨行覆盖或 <code>Invalid Access</code> 越界</td>
+<td style="text-align:left">行主序下 <code>z</code> 形状为 <code>(N1, N0)</code>，行步长恒为内层列宽 <code>N0</code>：<code>off_y[:, None] * N0 + off_x[None, :]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>二维掩码用 <code>and</code> 或遗漏一维</strong></td>
+<td style="text-align:left"><code>mask_z = mask_y[:, None] and mask_x[None, :]</code> 或仅写 <code>off_z &lt; N0 * N1</code></td>
+<td style="text-align:left">Python 关键字 <code>and</code> 不支持 Triton 布尔张量逐元素运算，直接抛出编译异常；而线性比较 <code>off_z &lt; N0 * N1</code> 在列越界时会把下一行开头误判为合法位置（折行踩内存）</td>
+<td style="text-align:left">必须用位与运算符 <code>&amp;</code> 对双维边界分别判定：<code>mask_z = (off_y[:, None] &lt; N1) &amp; (off_x[None, :] &lt; N0)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>转置构造 <code>off_z</code> 破坏合并写</strong></td>
+<td style="text-align:left"><code>off_z = off_x[:, None] + off_y[None, :] * N0</code>（再配合转置的 <code>z</code>）</td>
+<td style="text-align:left">虽然若 <code>z</code> 同步转置数值仍正确，但内层轴步长变为 $N_0 \cdot 4\text{ B} = 128\text{ B}$，相邻线程访问相隔整行，在真实 GPU 上造成严重非合并写回（Uncoalesced Store），带宽暴跌</td>
+<td style="text-align:left">保持最右侧维度对应单位步长 <code>1</code>（即 <code>off_x[None, :]</code> 放在列维），确保 Warp 级连续 128 B 合并事务</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>误用 CUDA 同步思维或误写多块竞态</strong></td>
+<td style="text-align:left">寻找 <code>syncthreads()</code> 同步 <code>x</code>/<code>y</code> 加载，或在扩成多块时漏加 <code>pid_0 * B0</code> / <code>pid_1 * B1</code></td>
+<td style="text-align:left">Triton 同一 Program 内由 SSA 数据流保证 <code>tl.load</code> 先于加法与 <code>tl.store</code>，编译器自动处理块内同步；但若启动 2D 多块网格却不加 <code>pid</code> 偏移，所有 Program 会并发覆写左上角 <code>(0..B1-1, 0..B0-1)</code> 区域，形成写-写竞态（Write-Write Race）</td>
+<td style="text-align:left">单块内无需手动同步；多块扩展时必须为两个轴分别叠加 <code>pid_0 * B0</code> 与 <code>pid_1 * B1</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="工程自测题">工程自测题</h2>
+<p>完成本节后，尝试独立推演以下 3 个工程问题，再展开解析核对：</p>
+<details><summary>Q1：为什么不能用一维线性条件 off_z < N0 * N1 来替代二维联合掩码 (off_y[:, None] < N1) & (off_x[None, :] < N0)？</summary>
+<p>假设张量尺寸为 <code>N0 = 3, N1 = 3</code>（共 $9$ 个有效元素），分块大小为 <code>B0 = 4, B1 = 4</code>。看第 $0$ 行、第 $3$ 列这个<strong>列越界</strong>槽位 $(j=0, i=3)$：</p>
+<ul>
+<li>它的线性偏移为 $\text{off}_z(0, 3) = 0 \times 3 + 3 = 3 < 9$！</li>
+<li>如果用一维条件 <code>off_z &lt; N0 * N1</code>，该越界槽位会被错误判定为 <code>True</code>，并把无效计算结果写入线性地址 <code>3</code>——而地址 <code>3</code> 实际上是合法元素 <strong><code>z[1, 0]</code></strong> 的物理位置，直接造成<strong>折行写冲突与数据污染</strong>（且同一 Program 内两个不同槽位同时向同一地址写入，触发未定义竞态）。</li>
+</ul>
+<p>因此，二维张量的边界保护绝不能退化为线性总长度比较，必须对行维与列维分别做 <code>&lt; N1</code> 与 <code>&lt; N0</code> 检查后再用 <code>&amp;</code> 取交集。</p>
+</details>
+<details><summary>Q2：在 z = x[None, :] + y[:, None] 中，Triton 编译器是否会先在显存中分配两张 32×32 的临时矩阵来存放广播后的 x 和 y？</summary>
+<p><strong>不会。</strong> <code>x[None, :]</code> 与 <code>y[:, None]</code> 只是 Triton IR 里的静态形状扩展（<code>tt.expand_dims</code>）与广播视图（<code>tt.broadcast</code>），完全不触发任何全局显存分配或 HBM 读写。</p>
+<p>编译降低到 GPU PTX/SASS 指令时，<code>x</code>（32 个 FP32）与 <code>y</code>（32 个 FP32）直接驻留在片上寄存器（或由编译器按需经 Shared Memory / Warp Shuffle 分发给负责不同行、列的线程），每个线程直接从寄存器中取出自己对应的 $x_i$ 与 $y_j$ 执行 <code>add.f32</code>，仅把最终结果 <code>z</code> 写回全局显存。这也是整个内核片外读取量只有 $256\text{ B}$、而非 $8192\text{ B}$ 的根本原因。</p>
+</details>
+<details><summary>Q3：若将本题测试改为非方阵 N0 = 64, N1 = 16（且设 B0 = 64, B1 = 16），参考题解中的 add_vec_kernel 代码需要修改哪几行？</summary>
+<p><strong>一行都不需要修改。</strong> 逐项验证：</p>
+<ol>
+<li><code>off_x = tl.arange(0, B0)</code> 自动编译特化为长度 <code>64</code>（$2^6$，满足 2 的幂约束）；</li>
+<li><code>off_y = tl.arange(0, B1)</code> 自动编译特化为长度 <code>16</code>（$2^4$，满足 2 的幂约束）；</li>
+<li><code>off_z = off_y[:, None] * N0 + off_x[None, :]</code> 自动生成形状 <code>(16, 64)</code> 的偏移矩阵，行步长为真实列宽 <code>N0 = 64</code>，覆盖 <code>0..1023</code>；</li>
+<li><code>z = x[None, :] + y[:, None]</code> 自动广播为 <code>(1, 64) + (16, 1) -&gt; (16, 64)</code>，与 <code>z</code> 的形状 <code>(N1, N0) = (16, 64)</code> 严格一致。</li>
+</ol>
+<p>唯一需要调整的只是宿主端 <code>test()</code> 的 <code>nelem={&quot;N0&quot;: 64, &quot;N1&quot;: 16}</code>、<code>B={&quot;B0&quot;: 64, &quot;B1&quot;: 16}</code> 以及 <code>add_vec_spec</code> 的类型标注。这也再次印证了参数化 <code>B0</code>/<code>B1</code> 与使用真实步长 <code>N0</code> 的重要性。</p>
+</details>
+<div class="takeaway">
+<div class="box-label">核心收束与下一步</div>
+<p>Triton Puzzle 3 确立了二维块级内核的标准范式：<strong>分别生成列/行 1D 偏移 <code>off_x</code>/<code>off_y</code> → 用 <code>off_y[:, None] * N0 + off_x[None, :]</code> 构造行主序 2D 指针矩阵 → 各自加载 1D 输入后在片上以 <code>x[None, :] + y[:, None]</code> 完成零拷贝广播计算 → 按行连续合并写回 <code>z</code></strong>。</p>
+<ul>
+<li><strong>继续下一题</strong>：<a href="../triton-p04-outer-add-block/">Triton Puzzle 4：Outer Vector Add Block</a> —— 当矩阵尺寸扩大至 <code>(90, 100)</code> 超出单块容量时，引入 2D Program Grid（<code>pid_0</code>、<code>pid_1</code>）与双维联合掩码 <code>mask_y[:, None] &amp; mask_x[None, :]</code>；</li>
+<li><strong>算子融合预告</strong>：<a href="../triton-p05-fused-outer-mul/">Triton Puzzle 5：Fused Outer Multiplication</a> —— 在同一 2D 外积骨架内原地融合 ReLU 激活，消除中间矩阵的 HBM 读写；</li>
+<li><strong>双轨对照学习</strong>：<a href="../gpu-p05-broadcast/">GPU Puzzle 5：Broadcast</a> —— 对比同一广播外积加在 Numba CUDA 线程级 SIMT 抽象下的显式 Stride-0 下标实现。</li>
+</ul>
+</div>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../triton-p02-const-add-block/"><span class="pager-dir">← 上一章 (Triton P02)</span><span class="pager-title">Triton P2：Const Block</span></a>
+        <a class="pager-card next" href="../triton-p04-outer-add-block/"><span class="pager-dir">下一章 (Triton P04) →</span><span class="pager-title">Triton P4：Outer Block</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#题目规格与张量布局">题目规格与张量布局</a></li><li class="toc-h2"><a href="#原始起始代码与测试框架">原始起始代码与测试框架</a></li><li class="toc-h2"><a href="#硬件执行模型二维广播与数学推导">硬件执行模型、二维广播与数学推导</a></li><li class="toc-h3"><a href="#升维广播代数与二维指针网格构造">升维广播代数与二维指针网格构造</a></li><li class="toc-h3"><a href="#交互实验2d-偏移矩阵与行步长敏感性验证">交互实验：2D 偏移矩阵与行步长敏感性验证</a></li><li class="toc-h3"><a href="#跨范式对照triton-puzzle-3-vs-gpu-puzzle-5">跨范式对照：Triton Puzzle 3 vs GPU Puzzle 5</a></li><li class="toc-h2"><a href="#参考题解与逐行剖析">参考题解与逐行剖析</a></li><li class="toc-h3"><a href="#完整参考代码标准解">完整参考代码（标准解）</a></li><li class="toc-h3"><a href="#逐行-ir-类型张量形态与执行剖析">逐行 IR 类型、张量形态与执行剖析</a></li><li class="toc-h3"><a href="#为什么-offz-必须乘以运行期变量-n0而不是编译期常量-b0">为什么 off_z 必须乘以运行期变量 N0，而不是编译期常量 B0？</a></li><li class="toc-h2"><a href="#常见错误与工程陷阱">常见错误与工程陷阱</a></li><li class="toc-h2"><a href="#工程自测题">工程自测题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

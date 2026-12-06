@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GPU Puzzle 14：Matrix Multiply（2D 分块矩阵乘法） · GPU & Triton Puzzles 交互精学版</title>
+  <meta name="description" content="分块滑窗 Tiled GEMM、双 syncthreads() 读写竞态消除与访存压缩推导" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">GPU × Triton Puzzles<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://seanium.github.io/ai-infra-learning-hub/" target="_blank" rel="noopener" aria-label="AI Infra 学习导航" title="AI Infra 学习导航">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="1"/><rect x="2" y="9.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9.5" width="4.5" height="4.5" rx="1"/></svg>
+      </a>
+      <a class="icon-btn" href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">GPU-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">Triton-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/gpu-triton-puzzles-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与执行模型</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">总览</span><span>双轨题库总览</span></a>
+<div class="sidebar-group-title">GPU Puzzles (CUDA 线程级)</div>
+<a class="nav-link" href="../gpu-p01-map/"><span class="nav-part">GPU P01</span><span>GPU P1：Map</span></a>
+<a class="nav-link" href="../gpu-p02-zip/"><span class="nav-part">GPU P02</span><span>GPU P2：Zip</span></a>
+<a class="nav-link" href="../gpu-p03-guards/"><span class="nav-part">GPU P03</span><span>GPU P3：Guards</span></a>
+<a class="nav-link" href="../gpu-p04-map-2d/"><span class="nav-part">GPU P04</span><span>GPU P4：Map 2D</span></a>
+<a class="nav-link" href="../gpu-p05-broadcast/"><span class="nav-part">GPU P05</span><span>GPU P5：Broadcast</span></a>
+<a class="nav-link" href="../gpu-p06-blocks/"><span class="nav-part">GPU P06</span><span>GPU P6：Blocks</span></a>
+<a class="nav-link" href="../gpu-p07-blocks-2d/"><span class="nav-part">GPU P07</span><span>GPU P7：Blocks 2D</span></a>
+<a class="nav-link" href="../gpu-p08-shared/"><span class="nav-part">GPU P08</span><span>GPU P8：Shared</span></a>
+<a class="nav-link" href="../gpu-p09-pooling/"><span class="nav-part">GPU P09</span><span>GPU P9：Pooling</span></a>
+<a class="nav-link" href="../gpu-p10-dot-product/"><span class="nav-part">GPU P10</span><span>GPU P10：Dot Product</span></a>
+<a class="nav-link" href="../gpu-p11-conv1d/"><span class="nav-part">GPU P11</span><span>GPU P11：1D Conv</span></a>
+<a class="nav-link" href="../gpu-p12-prefix-sum/"><span class="nav-part">GPU P12</span><span>GPU P12：Prefix Sum</span></a>
+<a class="nav-link" href="../gpu-p13-axis-sum/"><span class="nav-part">GPU P13</span><span>GPU P13：Axis Sum</span></a>
+<a class="nav-link active" href="../gpu-p14-matmul/"><span class="nav-part">GPU P14</span><span>GPU P14：MatMul</span></a>
+<div class="sidebar-group-title">Triton Puzzles (Block 级)</div>
+<a class="nav-link" href="../triton-p01-const-add/"><span class="nav-part">Triton P01</span><span>Triton P1：Const Add</span></a>
+<a class="nav-link" href="../triton-p02-const-add-block/"><span class="nav-part">Triton P02</span><span>Triton P2：Const Block</span></a>
+<a class="nav-link" href="../triton-p03-outer-add/"><span class="nav-part">Triton P03</span><span>Triton P3：Outer Add</span></a>
+<a class="nav-link" href="../triton-p04-outer-add-block/"><span class="nav-part">Triton P04</span><span>Triton P4：Outer Block</span></a>
+<a class="nav-link" href="../triton-p05-fused-outer-mul/"><span class="nav-part">Triton P05</span><span>Triton P5：Fused Mul</span></a>
+<a class="nav-link" href="../triton-p06-fused-bwd/"><span class="nav-part">Triton P06</span><span>Triton P6：Backward</span></a>
+<a class="nav-link" href="../triton-p07-long-sum/"><span class="nav-part">Triton P07</span><span>Triton P7：Long Sum</span></a>
+<a class="nav-link" href="../triton-p08-long-softmax/"><span class="nav-part">Triton P08</span><span>Triton P8：Long Softmax</span></a>
+<a class="nav-link" href="../triton-p09-flashattn/"><span class="nav-part">Triton P09</span><span>Triton P9：FlashAttn</span></a>
+<a class="nav-link" href="../triton-p10-conv2d/"><span class="nav-part">Triton P10</span><span>Triton P10：Conv2D</span></a>
+<a class="nav-link" href="../triton-p11-matmul/"><span class="nav-part">Triton P11</span><span>Triton P11：MatMul</span></a>
+<a class="nav-link" href="../triton-p12-quant-matmul/"><span class="nav-part">Triton P12</span><span>Triton P12：INT4 GEMM</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">GPU P14 · 交互精学版</div>
+        <h1 class="chapter-title">GPU Puzzle 14：Matrix Multiply（2D 分块矩阵乘法）</h1>
+        <p class="chapter-subtitle">分块滑窗 Tiled GEMM、双 syncthreads() 读写竞态消除与访存压缩推导</p>
+        <div class="chapter-meta">
+          <span>原仓库：<a href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">srush/GPU-Puzzles ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">srush/Triton-Puzzles ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>在前十三题中，我们依次掌握了 <a href="../gpu-p07-blocks-2d/">GPU Puzzle 7：Blocks 2D</a> 的二维网格寻址、<a href="../gpu-p08-shared/">GPU Puzzle 8：Shared Memory</a> 的片上缓存与线程块同步，以及 <a href="../gpu-p11-conv1d/">GPU Puzzle 11：1D Convolution</a> 的跨边界滑窗数据复用。<strong>GPU Puzzle 14（Matrix Multiply）</strong> 是整个 CUDA 线程级轨道的收官之战：将上述全部原语汇合为深度学习最核心的算子——<strong>2D 分块滑窗通用矩阵乘法（Tiled GEMM）</strong>。</p>
+<p>本题要求同一份核函数同时通过单块测试（$2\times 2$）与多块大矩阵测试（$8\times 8$），并借助 <code>TPB = 3</code> 的片上共享内存分块复用，将 <code>8×8</code> 测试中单线程的全局显存读取量从朴素实现的 16 次压缩至 <strong>6 次</strong>。</p>
+<hr>
+<h2 id="题目规格张量形状与原版数据流图">题目规格、张量形状与原版数据流图</h2>
+<h3 id="题目要求">题目要求</h3>
+<blockquote>
+<p><strong>Puzzle 14 - Matrix Multiply!</strong></p>
+<p>Implement a kernel that multiplies square matrices <code>a</code> and <code>b</code> and stores the result in <code>out</code>.</p>
+<p><em>Tip: The most efficient algorithm here will copy a block into shared memory before computing each of the individual row-column dot products. This is easy to do if the matrix fits in shared memory. Do that case first. Then update your code to compute a partial dot-product and iteratively move the part you copied into shared memory.</em> You should be able to do the hard case in 6 global reads.</p>
+<p>（实现一个核函数，计算两个方阵 <code>a</code> 与 <code>b</code> 的矩阵乘积并将结果存入 <code>out</code>。提示：最高效的算法是在计算各个行-列内积之前，先将一个分块复制到共享内存中。当整个矩阵能装入共享内存时实现较为直接，建议先完成该简单情形；随后将代码升级为计算部分内积，并沿内积维度迭代平移复制到共享内存中的分块窗口。在困难测试用例中，单线程的全局显存读取次数应控制在 6 次以内。）</p>
+</blockquote>
+<h3 id="双测试用例规格与启动配置">双测试用例规格与启动配置</h3>
+<p>本题包含两组递进的测试用例，共享同一个核函数 <code>mm_oneblock_test</code> 与静态共享内存块边长 <code>TPB = 3</code>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">参数 / 对象</th>
+<th style="text-align:left">Test 1：Matmul (Simple)</th>
+<th style="text-align:left">Test 2：Matmul (Full)</th>
+<th style="text-align:left">硬件 / 语义说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">矩阵边长 <code>SIZE</code></td>
+<td style="text-align:left"><code>2</code></td>
+<td style="text-align:left"><code>8</code></td>
+<td style="text-align:left">标量参数 <code>size</code> 传入核函数，输入输出均为方阵</td>
+</tr>
+<tr>
+<td style="text-align:left">输入矩阵 <code>a</code></td>
+<td style="text-align:left"><code>np.arange(4).reshape((2, 2))</code></td>
+<td style="text-align:left"><code>np.arange(64).reshape((8, 8))</code></td>
+<td style="text-align:left">行主序方阵，元素 $A_{i,k} = i \cdot N + k$</td>
+</tr>
+<tr>
+<td style="text-align:left">输入矩阵 <code>b</code></td>
+<td style="text-align:left"><code>np.arange(4).reshape((2, 2)).T</code></td>
+<td style="text-align:left"><code>np.arange(64).reshape((8, 8)).T</code></td>
+<td style="text-align:left"><code>a</code> 的转置矩阵，元素 $B_{k,j} = j \cdot N + k$</td>
+</tr>
+<tr>
+<td style="text-align:left">输出矩阵 <code>out</code></td>
+<td style="text-align:left"><code>np.zeros((2, 2))</code></td>
+<td style="text-align:left"><code>np.zeros((8, 8))</code></td>
+<td style="text-align:left">参考结果 <code>out = a @ b</code>（对称矩阵 $A A^\top$）</td>
+</tr>
+<tr>
+<td style="text-align:left">参考规范 <code>spec</code></td>
+<td style="text-align:left"><code>matmul_spec(a, b) = a @ b</code></td>
+<td style="text-align:left"><code>matmul_spec(a, b) = a @ b</code></td>
+<td style="text-align:left">标准矩阵乘法 $C_{i,j} = \sum_{k=0}^{N-1} A_{i,k} B_{k,j}$</td>
+</tr>
+<tr>
+<td style="text-align:left">网格块布局 <code>blockspergrid</code></td>
+<td style="text-align:left"><code>Coord(1, 1)</code>（1 个 Block）</td>
+<td style="text-align:left"><code>Coord(3, 3)</code>（9 个 Block）</td>
+<td style="text-align:left">满足 $G_x = G_y = \lceil N / \text{TPB} \rceil$</td>
+</tr>
+<tr>
+<td style="text-align:left">块内线程布局 <code>threadsperblock</code></td>
+<td style="text-align:left"><code>Coord(3, 3)</code>（每块 9 线程）</td>
+<td style="text-align:left"><code>Coord(3, 3)</code>（每块 9 线程）</td>
+<td style="text-align:left">覆盖 $(3G_x) \times (3G_y)$ 全局坐标空间</td>
+</tr>
+<tr>
+<td style="text-align:left">共享内存声明</td>
+<td style="text-align:left"><code>a_shared</code>, <code>b_shared</code> 各 <code>(3, 3)</code></td>
+<td style="text-align:left"><code>a_shared</code>, <code>b_shared</code> 各 <code>(3, 3)</code></td>
+<td style="text-align:left"><code>numba.float32</code>，每块共 $2 \times 9 \times 4 = 72$ B</td>
+</tr>
+<tr>
+<td style="text-align:left">$k$ 维滑窗轮数 $P = \lceil N / \text{TPB} \rceil$</td>
+<td style="text-align:left">$1$ 轮（<code>s = 0</code>）</td>
+<td style="text-align:left">$3$ 轮（<code>s = 0, 3, 6</code>）</td>
+<td style="text-align:left">末轮窗口存在非对齐尾边界</td>
+</tr>
+<tr>
+<td style="text-align:left">有效 / 越界输出线程</td>
+<td style="text-align:left">4 活跃 / 5 越界（共 9 槽位）</td>
+<td style="text-align:left">64 活跃 / 17 越界（共 81 槽位）</td>
+<td style="text-align:left">尾部块中存在不写 <code>out</code> 的线程</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>目标 Global Reads（Max Per Thread）</strong></td>
+<td style="text-align:left"><strong><code>2</code></strong>（朴素为 <code>4</code>）</td>
+<td style="text-align:left"><strong><code>6</code></strong>（朴素为 <code>16</code>）</td>
+<td style="text-align:left">题目核心优化指标</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="原版数据流图">原版数据流图</h3>
+<h4>Test 1：单块情形 <code>Matmul (Simple)</code>（<code>SIZE = 2</code>, <code>Grid = Coord(1, 1)</code>, <code>TPB = 3</code>）</h4>
+<figure class="book-figure"><img src="../assets/images/gpu/gpu_puzzle_14_matrix_multiply_c67_1.svg" alt="GPU Puzzle 14 Test 1（Matmul Simple）原版 Chalk 数据流图：单个 Block 0 0 包含 3×3 线程阵列，左上方为 2×2 输入矩阵 a 与 b，下方为 2×2 输出矩阵 out；左上 2×2 的 4 个有效线程各自读取一次 a 与 b 写入片上缓存并计算内积写回 out，右下越界槽位无全局访存连线" loading="lazy" /><figcaption>GPU Puzzle 14 Test 1（Matmul Simple）原版 Chalk 数据流图：单个 Block 0 0 包含 3×3 线程阵列，左上方为 2×2 输入矩阵 a 与 b，下方为 2×2 输出矩阵 out；左上 2×2 的 4 个有效线程各自读取一次 a 与 b 写入片上缓存并计算内积写回 out，右下越界槽位无全局访存连线</figcaption></figure>
+<h4>Test 2：多块滑窗情形 <code>Matmul (Full)</code>（<code>SIZE = 8</code>, <code>Grid = Coord(3, 3)</code>, <code>TPB = 3</code>）</h4>
+<figure class="book-figure"><img src="../assets/images/gpu/gpu_puzzle_14_matrix_multiply_c70_1.svg" alt="GPU Puzzle 14 Test 2（Matmul Full）原版 Chalk 数据流图：按 3×3 网格排布 Block 0 0 至 Block 2 2 共 9 个线程块，每个块负责 8×8 输出矩阵 out 中的一块 3×3（边界块为 2×3、3×2 或 2×2）子矩阵，通过沿公共维 k 滑动加载 a 的对应行带与 b 的对应列带完成全矩阵乘法" loading="lazy" /><figcaption>GPU Puzzle 14 Test 2（Matmul Full）原版 Chalk 数据流图：按 3×3 网格排布 Block 0 0 至 Block 2 2 共 9 个线程块，每个块负责 8×8 输出矩阵 out 中的一块 3×3（边界块为 2×3、3×2 或 2×2）子矩阵，通过沿公共维 k 滑动加载 a 的对应行带与 b 的对应列带完成全矩阵乘法</figcaption></figure>
+<div class="intuition-box">
+<div class="box-label">读图要点：从 Chalk 图辨识“行带 × 列带”的数据依赖</div>
+<p>观察 Test 2（<code>Matmul (Full)</code>）中 9 个 Block 的连线区域，可以直接读出分块矩阵乘法的几何依赖关系：</p>
+<ul>
+<li><strong>同一行网格中的 Block</strong>（例如 <code>Block 0 0</code>、<code>Block 0 1</code>、<code>Block 0 2</code>）共享矩阵 <code>a</code> 的同一组行带（第 <code>0..2</code> 行），但分别扫描矩阵 <code>b</code> 的第 <code>0..2</code>、<code>3..5</code>、<code>6..7</code> 列带。</li>
+<li><strong>同一列网格中的 Block</strong>（例如 <code>Block 0 0</code>、<code>Block 1 0</code>、<code>Block 2 0</code>）共享矩阵 <code>b</code> 的同一组列带（第 <code>0..2</code> 列），但分别扫描矩阵 <code>a</code> 的第 <code>0..2</code>、<code>3..5</code>、<code>6..7</code> 行带。</li>
+<li><strong>边界裁剪块</strong>：第 2 行网格（<code>bx = 2</code>，覆盖全局行 <code>6, 7, 8</code>）与第 2 列网格（<code>by = 2</code>，覆盖全局列 <code>6, 7, 8</code>）触及 <code>SIZE = 8</code> 尾边界；特别是右下角 <code>Block 2 2</code> 只有左上 $2 \times 2 = 4$ 个有效输出位置，其余 5 个线程在计算结果时越界，但<strong>依然必须参与块内同步屏障</strong>。</li>
+<li>注意代码中 <code>problem.show(sparse=True)</code> 开启了稀疏绘制模式，避免 $8 \times 8$ 全连线图过度重叠。</li>
+</ul>
+</div>
+<hr>
+<h2 id="原版起始代码与测试脚手架">原版起始代码与测试脚手架</h2>
+<p>以下为上游 <code>GPU_puzzlers.ipynb</code>（Cells 67–71）的完整规格函数、起始代码与全部测试脚本（未作任何删节）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">matmul_spec</span>(<span class="hljs-params">a, b</span>):
+    <span class="hljs-keyword">return</span> a @ b
+
+
+TPB = <span class="hljs-number">3</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">mm_oneblock_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, b, size: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        a_shared = cuda.shared.array((TPB, TPB), numba.float32)
+        b_shared = cuda.shared.array((TPB, TPB), numba.float32)
+
+        i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
+        j = cuda.blockIdx.y * cuda.blockDim.y + cuda.threadIdx.y
+        local_i = cuda.threadIdx.x
+        local_j = cuda.threadIdx.y
+        <span class="hljs-comment"># FILL ME IN (roughly 14 lines)</span>
+
+    <span class="hljs-keyword">return</span> call
+
+<span class="hljs-comment"># Test 1</span>
+
+SIZE = <span class="hljs-number">2</span>
+out = np.zeros((SIZE, SIZE))
+inp1 = np.arange(SIZE * SIZE).reshape((SIZE, SIZE))
+inp2 = np.arange(SIZE * SIZE).reshape((SIZE, SIZE)).T
+
+problem = CudaProblem(
+    <span class="hljs-string">&quot;Matmul (Simple)&quot;</span>,
+    mm_oneblock_test,
+    [inp1, inp2],
+    out,
+    [SIZE],
+    Coord(<span class="hljs-number">1</span>, <span class="hljs-number">1</span>),
+    Coord(TPB, TPB),
+    spec=matmul_spec,
+)
+problem.show(sparse=<span class="hljs-literal">True</span>)
+</code></pre>
+<p>执行 Test 1 数值校验：</p>
+<pre><code class="hljs language-python">problem.check()
+</code></pre>
+<p>Test 2 脚手架与校验入口：</p>
+<pre><code class="hljs language-python">SIZE = <span class="hljs-number">8</span>
+out = np.zeros((SIZE, SIZE))
+inp1 = np.arange(SIZE * SIZE).reshape((SIZE, SIZE))
+inp2 = np.arange(SIZE * SIZE).reshape((SIZE, SIZE)).T
+
+problem = CudaProblem(
+    <span class="hljs-string">&quot;Matmul (Full)&quot;</span>,
+    mm_oneblock_test,
+    [inp1, inp2],
+    out,
+    [SIZE],
+    Coord(<span class="hljs-number">3</span>, <span class="hljs-number">3</span>),
+    Coord(TPB, TPB),
+    spec=matmul_spec,
+)
+problem.show(sparse=<span class="hljs-literal">True</span>)
+</code></pre>
+<pre><code class="hljs language-python">problem.check()
+</code></pre>
+<p>在正确实现滑窗分块算法后，符号追踪器 <code>lib.py</code> 对 <code>Block 0 0</code> 中所有线程统计的 <code>Score (Max Per Thread)</code> 如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">测试用例</th>
+<th style="text-align:center">Global Reads</th>
+<th style="text-align:center">Global Writes</th>
+<th style="text-align:center">Shared Reads</th>
+<th style="text-align:center">Shared Writes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Test 1（<code>SIZE = 2</code>）</strong></td>
+<td style="text-align:center"><code>2</code></td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>4</code>（若不加 <code>s + k &lt; size</code> 守卫而依赖零填充则为 <code>6</code>）</td>
+<td style="text-align:center"><code>2</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Test 2（<code>SIZE = 8</code>）</strong></td>
+<td style="text-align:center"><code>6</code></td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>16</code>（若不加 <code>s + k &lt; size</code> 守卫而依赖零填充则为 <code>18</code>）</td>
+<td style="text-align:center"><code>6</code></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="硬件原理索引映射与数学推导">硬件原理、索引映射与数学推导</h2>
+<p>下面从内存带宽瓶颈、分块矩阵代数、双坐标系协作搬运、算术强度量化以及双重同步冒险五个层面，严格推导出 Tiled GEMM 的完整算法结构。</p>
+<h3 id="1-朴素矩阵乘法的算术强度瓶颈">1. 朴素矩阵乘法的算术强度瓶颈</h3>
+<p>对于两个 $N \times N$ 的 FP32 方阵 $A, B \in \mathbb{R}^{N \times N}$，输出矩阵 $C = A B$ 的每个元素定义为长度为 $N$ 的内积：</p>
+<p>\[C_{i, j} = \sum_{k=0}^{N-1} A_{i, k} \, B_{k, j}, \qquad 0 \le i, j < N\]</p>
+<p>若直接为每个输出元素 $(i, j)$ 分配一个线程，且不使用 Shared Memory，直接从全局显存（HBM）读取 <code>a[i, k]</code> 与 <code>b[k, j]</code>：</p>
+<ol>
+<li><strong>计算量（FLOPs）</strong>：每个输出元素执行 $N$ 次乘法与 $N$ 次加法（$N$ 次 FMA），全矩阵共 $2 N^3$ FLOPs。</li>
+<li><strong>HBM 访存量（Bytes）</strong>：每个线程读取 $N$ 个 $A$ 元素和 $N$ 个 $B$ 元素，并写回 $1$ 个 $C$ 元素。全矩阵 $N^2$ 个线程共触发：
+\[Q_{\text{naive}} = 4 \cdot \left(2 N^3 + N^2\right)\ \text{Bytes}\]</li>
+<li><strong>朴素算术强度（Arithmetic Intensity）</strong>：
+\[\text{AI}_{\text{naive}} = \frac{2 N^3}{4 (2 N^3 + N^2)} = \frac{1}{4 \left(1 + \frac{1}{2N}\right)} < 0.25\ \text{FLOP/B}\]</li>
+</ol>
+<p>现代 GPU 的 FP32 算力与 HBM 带宽之比（Roofline 拐点 / Ridge Point）通常在 $15\text{–}35\ \text{FLOP/B}$（Tensor Core 甚至超过 $200\ \text{FLOP/B}$）。朴素 GEMM 仅有 $0.25\ \text{FLOP/B}$，超过 $98\%$ 的时间都在等待 HBM 延迟。根本原因在于<strong>严重的全局显存重复读取</strong>：矩阵 $A$ 的每一个元素 $A_{i, k}$ 被第 $i$ 行的全部 $N$ 个线程各自独立从 HBM 读了 $N$ 次；矩阵 $B$ 的每一个元素 $B_{k, j}$ 同样被第 $j$ 列的全部 $N$ 个线程重复读了 $N$ 次。</p>
+<hr>
+<h3 id="2-分块矩阵乘法的代数推导沿公共维-k-切分">2. 分块矩阵乘法的代数推导（沿公共维 $k$ 切分）</h3>
+<p>设线程块边长为 $T = \text{TPB}$，网格尺寸为 $G = \lceil N / T \rceil$。将输出矩阵 $C$ 划分为 $G \times G$ 个大小为 $T \times T$ 的输出子块，由 Block $(b_x, b_y)$ 负责计算第 $(b_x, b_y)$ 块。</p>
+<p>对于 Block $(b_x, b_y)$ 内局部坐标为 $(t_x, t_y) = (\text{local\_i}, \text{local\_j})$ 的线程，其负责的全局输出坐标为：</p>
+<p>\[i = b_x T + t_x, \qquad j = b_y T + t_y\]</p>
+<p>现在将内积求和指标 $k \in \{0, 1, \dots, N - 1\}$ 按步长 $T$ 做带余分解：令滑窗轮次索引 $p \in \{0, 1, \dots, P - 1\}$，其中总轮数</p>
+<p>\[P = \left\lceil \frac{N}{T} \right\rceil = \left\lfloor \frac{N + T - 1}{T} \right\rfloor\]</p>
+<p>每轮的窗口起点为 $s = p \cdot T \in \{0, T, 2T, \dots, (P - 1)T\}$，窗口内偏移为 $t_k \in \{0, 1, \dots, T - 1\}$，则任意 $k = s + t_k$。将求和拆分为外层跨 Tile 求和与内层 Tile 内求和：</p>
+<div class="formula-card">
+<div class="box-label">核心推导：分块滑窗内积分解</div>
+<p>\[\begin{aligned}
+C_{i, j} &= \sum_{k=0}^{N-1} A_{i, k} \, B_{k, j} \\
+&= \sum_{p=0}^{P-1} \sum_{t_k = 0}^{\min(T,\, N - pT) - 1} A_{i,\; pT + t_k} \, B_{pT + t_k,\; j} \\
+&= \sum_{\substack{s \in \{0, T, \dots, (P-1)T\}}} \underbrace{\left( \sum_{\substack{t_k = 0 \\ s + t_k < N}}^{T - 1} A_{\text{sh}}^{(p)}[t_x, t_k] \cdot B_{\text{sh}}^{(p)}[t_k, t_y] \right)}_{\text{第 } p \text{ 轮片上共享内存部分内积}}
+\end{aligned}\]</p>
+<p>用分块矩阵记号重写，Block $(b_x, b_y)$ 计算的输出子块满足：</p>
+<p>\[C^{(b_x, b_y)} = \sum_{p=0}^{P-1} A^{(b_x, p)} \, B^{(p, b_y)}\]</p>
+<p>其中 $A^{(b_x, p)}$ 覆盖全局区域 $[b_x T, (b_x + 1)T) \times [pT, (p + 1)T)$，$B^{(p, b_y)}$ 覆盖全局区域 $[pT, (p + 1)T) \times [b_y T, (b_y + 1)T)$。</p>
+</div>
+<p>这一代数恒等式直接决定了核函数的两层结构：</p>
+<ul>
+<li><strong>外层循环（沿 <code>s = 0, TPB, 2*TPB, ...</code>）</strong>：在第 $p$ 轮迭代中，块内全部 $T^2$ 个线程协作，将全局子块 $A^{(b_x, p)}$ 与 $B^{(p, b_y)}$ 各搬运一次到片上共享内存 <code>a_shared</code> 与 <code>b_shared</code> 中。</li>
+<li><strong>内层循环（沿 <code>k = 0 .. TPB - 1</code>）</strong>：每个线程只从低延迟的 Shared Memory 中读取自己所需的第 <code>local_i</code> 行与第 <code>local_j</code> 列，完成长度为 $T$ 的部分乘积累加到私有寄存器变量 <code>acc</code> 中。</li>
+</ul>
+<hr>
+<h3 id="3-双坐标系协作搬运与非对齐边界裁剪">3. 双坐标系协作搬运与非对齐边界裁剪</h3>
+<p>在每一轮滑窗起点 $s$ 上，线程块内共有 $T \times T$ 个线程，恰好与 <code>a_shared</code> 和 <code>b_shared</code> 的 $T \times T$ 个槽位一一对应。因此每个线程 <code>(local_i, local_j)</code> 在每轮只需负责<strong>搬运 1 个 <code>a</code> 元素与 1 个 <code>b</code> 元素</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">片上缓存目标槽位</th>
+<th style="text-align:left">全局显存来源地址</th>
+<th style="text-align:left">固定轴（由 Block 决定）</th>
+<th style="text-align:left">滑动轴（随 <code>s</code> 推进）</th>
+<th style="text-align:left">越界 Guard 条件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>a_shared[local_i, local_j]</code></td>
+<td style="text-align:left"><code>a[i, s + local_j]</code></td>
+<td style="text-align:left">行坐标 $i = b_x T + \text{local\_i}$</td>
+<td style="text-align:left">列坐标 $s + \text{local\_j}$</td>
+<td style="text-align:left"><code>i &lt; size and s + local_j &lt; size</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>b_shared[local_i, local_j]</code></td>
+<td style="text-align:left"><code>b[s + local_i, j]</code></td>
+<td style="text-align:left">列坐标 $j = b_y T + \text{local\_j}$</td>
+<td style="text-align:left">行坐标 $s + \text{local\_i}$</td>
+<td style="text-align:left"><code>s + local_i &lt; size and j &lt; size</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>注意两个关键细节：</p>
+<ol>
+<li><strong>搬运坐标与输出坐标解耦</strong>：即使某个线程的输出坐标 $(i, j)$ 越界（例如 <code>i &lt; size</code> 但 <code>j &gt;= size</code>），它对 <code>a_shared</code> 的搬运条件 <code>i &lt; size and s + local_j &lt; size</code> 仍然可能成立！因为 <code>a_shared</code> 中的这一槽位会被同一行中 <code>j' &lt; size</code> 的有效线程读取。因此<strong>绝不能</strong>用外层 <code>if i &lt; size and j &lt; size:</code> 包裹整个搬运逻辑，必须为 <code>a_shared</code> 和 <code>b_shared</code> 各自编写独立的 Guard。</li>
+<li><strong>越界槽位零填充（Zero Padding）</strong>：当搬运 Guard 不成立时，显式写入 <code>0.0</code>（<code>a_shared[local_i, local_j] = 0.0</code> / <code>b_shared[local_i, local_j] = 0.0</code>）。这样做可以彻底避免真实 GPU 上读取未初始化 Shared Memory 导致的 <code>NaN</code> 污染或上一轮残留值泄漏。</li>
+</ol>
+<h4>Test 2（<code>SIZE = 8</code>, <code>TPB = 3</code>）三轮滑窗全过程追踪</h4>
+<p>以 <code>Block (0, 0)</code>（覆盖全局 $i \in \{0,1,2\}, j \in \{0,1,2\}$）与尾块 <code>Block (2, 2)</code>（覆盖全局 $i \in \{6,7,\mathbf{8}\}, j \in \{6,7,\mathbf{8}\}$）为例，逐轮追踪三轮迭代：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">滑窗轮次</th>
+<th style="text-align:center">起点 <code>s</code></th>
+<th style="text-align:left"><code>Block (0, 0)</code> 载入的 <code>a</code> 子块</th>
+<th style="text-align:left"><code>Block (0, 0)</code> 载入的 <code>b</code> 子块</th>
+<th style="text-align:center">有效内积 <code>k</code> 范围</th>
+<th style="text-align:center"><code>Block (0, 0)</code> 线程 <code>(0, 0)</code> 累计 Global Reads</th>
+<th style="text-align:left"><code>Block (2, 2)</code> 有效载入说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center"><strong>第 1 轮</strong></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:left"><code>a[0:3, 0:3]</code>（满 $3\times 3$）</td>
+<td style="text-align:left"><code>b[0:3, 0:3]</code>（满 $3\times 3$）</td>
+<td style="text-align:center"><code>0, 1, 2</code>（全局 <code>0, 1, 2</code>）</td>
+<td style="text-align:center"><code>2</code>（1 读 <code>a</code> + 1 读 <code>b</code>）</td>
+<td style="text-align:left"><code>a[6:8, 0:3]</code>（$2\times 3$），<code>b[0:3, 6:8]</code>（$3\times 2$），其余填 <code>0.0</code></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>第 2 轮</strong></td>
+<td style="text-align:center"><code>3</code></td>
+<td style="text-align:left"><code>a[0:3, 3:6]</code>（满 $3\times 3$）</td>
+<td style="text-align:left"><code>b[3:6, 0:3]</code>（满 $3\times 3$）</td>
+<td style="text-align:center"><code>0, 1, 2</code>（全局 <code>3, 4, 5</code>）</td>
+<td style="text-align:center"><code>4</code>（累计 2 读 <code>a</code> + 2 读 <code>b</code>）</td>
+<td style="text-align:left"><code>a[6:8, 3:6]</code>（$2\times 3$），<code>b[3:6, 6:8]</code>（$3\times 2$），其余填 <code>0.0</code></td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>第 3 轮</strong></td>
+<td style="text-align:center"><code>6</code></td>
+<td style="text-align:left"><code>a[0:3, 6:8]</code>（$3\times 2$，末列填 <code>0.0</code>）</td>
+<td style="text-align:left"><code>b[6:8, 0:3]</code>（$2\times 3$，末行填 <code>0.0</code>）</td>
+<td style="text-align:center"><code>0, 1</code>（全局 <code>6, 7</code>）</td>
+<td style="text-align:center"><strong><code>6</code></strong>（累计 3 读 <code>a</code> + 3 读 <code>b</code>）</td>
+<td style="text-align:left"><code>a[6:8, 6:8]</code>（$2\times 2$），<code>b[6:8, 6:8]</code>（$2\times 2$），其余填 <code>0.0</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>以 <code>out[0, 0]</code> 为例做数值抽检：$A_{0, k} = k$，$B_{k, 0} = k$，三轮部分和分别为：</p>
+<ul>
+<li><code>s = 0</code>：$0^2 + 1^2 + 2^2 = 5$</li>
+<li><code>s = 3</code>：$3^2 + 4^2 + 5^2 = 50$（累计 $55$）</li>
+<li><code>s = 6</code>：$6^2 + 7^2 = 85$（累计 $140 = \frac{7 \times 8 \times 15}{6}$）</li>
+</ul>
+<p>线程 <code>(0, 0)</code> 在全部三轮中恰好发起 <strong>6 次 Global Reads</strong>（读取 <code>a[0,0], b[0,0]</code>、<code>a[0,3], b[3,0]</code>、<code>a[0,6], b[6,0]</code>），其余 10 个内积所需操作数全部由块内其他线程搬入 Shared Memory 后复用！</p>
+<hr>
+<h3 id="4-访存压缩倍率算术强度与-smem-容量权衡">4. 访存压缩倍率、算术强度与 SMEM 容量权衡</h3>
+<p>当矩阵边长 $N$ 可被分块边长 $T$ 整除时（一般情形只需将 $N / T$ 替换为 $\lceil N / T \rceil$），逐项计算全网格访存指标：</p>
+<ol>
+<li><strong>单线程 Global Reads</strong>：每轮加载 $2$ 个元素，共 $N / T$ 轮：
+\[R_{\text{thread}} = \frac{2N}{T} \quad \left(\text{一般情形：} 2 \left\lceil \frac{N}{T} \right\rceil\right)\]
+对照本题 Test 2（$N = 8, T = 3$）：朴素算法需 $2 \times 8 = 16$ 次，分块算法仅需 $2 \times \lceil 8 / 3 \rceil = 6$ 次，直接缩减 $2.67\times$。</li>
+<li><strong>全网格 HBM 读取量（FP32）</strong>：共有 $(N / T)^2$ 个 Block，每个 Block 执行 $N / T$ 轮，每轮全块读取 $2 T^2$ 个 FP32 元素（每元素 4 字节）：
+\[Q_{\text{tiled}}^{\text{read}} = \left(\frac{N}{T}\right)^2 \cdot \left(\frac{N}{T}\right) \cdot \left(2 T^2 \cdot 4\right) = \frac{8 N^3}{T}\ \text{Bytes} = \frac{1}{T} \, Q_{\text{naive}}^{\text{read}}\]
+<strong>每个加载到 Shared Memory 中的元素被块内 $T$ 个线程各复用 1 次，HBM 全局读取总量严格缩减为朴素实现的 $1 / T$。</strong></li>
+<li><strong>分块算术强度（Arithmetic Intensity）</strong>：忽略仅占 $O(N^2)$ 的最终写回量，只计主项读取量：
+\[\text{AI}_{\text{tiled}} = \frac{2 N^3}{8 N^3 / T} = \frac{T}{4}\ \text{FLOP/B}\]
+可见分块 GEMM 的算术强度与 $N$ 无关，线性正比于分块边长 $T$。</li>
+<li><strong>每块 Shared Memory 占用（FP32）</strong>：
+\[\text{SMEM}_{\text{block}} = 2 \cdot T^2 \cdot 4 = 8 T^2\ \text{Bytes}\]
+随着 $T$ 增大，HBM 流量按 $O(1/T)$ 下降，但每块共享内存与线程数按 $O(T^2)$ 平方增长，同时受限于单 Block 最多 1024 个线程（$T \le 32$）以及单个 SM 上静态 Shared Memory 容量上限（通常 48 KiB–100 KiB），过大的 $T$ 会降低活跃 Block 占用率（Occupancy）。</li>
+</ol>
+<hr>
+<h2 id="交互实验探索分块尺寸与-hbm-带宽缩减规律">交互实验：探索分块尺寸与 HBM 带宽缩减规律</h2>
+<p>使用下方交互计算器，验证矩阵规模 $N$ 与分块边长 <code>TILE (TPB)</code> 对 HBM 读取量、Shared Memory 容量占用以及算术强度的定量影响：</p>
+<p><strong>动手提示</strong>：</p>
+<ol>
+<li>固定 <code>矩阵尺寸 N = 1024</code>，将 <code>分块尺寸 TILE (TPB)</code> 从 <code>4</code> 逐步拖到 <code>32</code> 再到 <code>64</code>：观察 <code>分块 HBM 读取量</code> 如何从 <code>2.15 GB</code> 锐减至 <code>0.27 GB</code>（<code>32×</code> 缩减）与 <code>0.13 GB</code>（<code>64×</code> 缩减），同时 <code>分块算术强度</code> 严格按 $T / 4$ 从 <code>1.0 FLOP/B</code> 线性跃升至 <code>16.0 FLOP/B</code>。</li>
+<li>观察 <code>每块 SMEM 占用 (FP32)</code> 的二次方增长：当 <code>TILE = 32</code> 时仅占 <code>8.0 KiB</code>（每块 $32 \times 32 = 1024$ 线程，恰好触及 NVIDIA GPU 单 Block 线程上限）；当 <code>TILE = 64</code> 时飙升至 <code>32.0 KiB</code>，且 $64 \times 64 = 4096$ 已超单块线程上限——这解释了为什么生产级内核在 <code>TILE = 64/128</code> 时必须采用<strong>寄存器分块</strong>（每线程计算多个输出元素）而非 1 线程 1 元素。</li>
+<li>固定 <code>TILE = 32</code>，拖动 <code>N</code> 从 <code>512</code> 增至 <code>4096</code>：观察读取总量按 $N^3$ 暴增，但<strong>分块算术强度恒定为 <code>8.0 FLOP/B</code></strong>，验证 $\text{AI}_{\text{tiled}} = T / 4$ 与 $N$ 无关的渐近结论。</li>
+</ol>
+<div data-widget="pz-tiled-matmul"></div>
+<hr>
+<h3 id="5-为什么滑窗循环内必须放置两道-cudasyncthreads">5. 为什么滑窗循环内必须放置两道 <code>cuda.syncthreads()</code>？</h3>
+<p>这是 Tiled GEMM 最核心的并发正确性证明。同一个线程块内的多个 Warp 由 SM 调度器<strong>异步独立执行</strong>，硬件不保证任何两个 Warp 处于相同的循环进度。在 <code>for s in range(0, size, TPB):</code> 循环体内，共享内存 <code>a_shared</code>、<code>b_shared</code> 被全部线程反复读写，存在两类截然不同的数据冒险（Data Hazard）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">同步屏障位置</th>
+<th style="text-align:left">消除的冒险类型</th>
+<th style="text-align:left">若缺失该屏障的确定性故障时序</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>第 1 道 <code>cuda.syncthreads()</code></strong>（全局载入完成后、内层 <code>k</code> 循环前）</td>
+<td style="text-align:left"><strong>RAW（Read-After-Write，写后读冒险）</strong></td>
+<td style="text-align:left">Warp 0 写完自己负责的槽位后立即进入 <code>for k in range(TPB)</code> 读取同一行的 <code>a_shared[li, k]</code>，但负责写入该槽位的 Warp 1 尚未完成 HBM 载入，导致 Warp 0 读到未初始化垃圾值或上一轮旧数据</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>第 2 道 <code>cuda.syncthreads()</code></strong>（内层 <code>k</code> 循环完成后、下一轮 <code>s</code> 载入前）</td>
+<td style="text-align:left"><strong>WAR（Write-After-Read，读后写冒险）</strong></td>
+<td style="text-align:left">Warp 0 率先算完第 $p$ 轮的部分内积，直接跨入第 $p + 1$ 轮并向 <code>a_shared[li, lj]</code> 写入新 Tile 数据；而 Warp 1 仍在执行第 $p$ 轮的 <code>k</code> 循环，读到的第 $p$ 轮数据已被第 $p + 1$ 轮覆盖篡改</td>
+</tr>
+</tbody>
+</table></div>
+<div class="takeaway">
+<p><strong>为什么 Test 1 掩盖不了缺失第 2 道屏障的 Bug？</strong></p>
+<p>在 Test 1（<code>SIZE = 2, TPB = 3</code>）中，外层循环 <code>for s in range(0, 2, 3)</code> 只执行 <strong>1 轮</strong>（<code>s = 0</code>），不存在下一轮对 <code>a_shared</code> / <code>b_shared</code> 的覆盖写回，因此漏写第 2 道 <code>cuda.syncthreads()</code> 在 Test 1 中不会暴露任何错误。一旦进入 Test 2（<code>SIZE = 8</code>，共 3 轮）或在真实 GPU 上面对多 Warp 调度（例如 <code>TPB = 16</code> 有 8 个 Warp、<code>TPB = 32</code> 有 32 个 Warp），缺失第 2 道屏障将立刻触发 WAR 竞争，导致矩阵乘结果出现随机且不可复现的数值损坏。同时在 <code>lib.py</code> 的符号追踪机制中，第 2 道 <code>syncthreads()</code> 也负责将当前轮的共享内存写入提交到时间步快照。</p>
+</div>
+<p>此外，<strong>两道 <code>cuda.syncthreads()</code> 必须严格位于所有线程无条件到达的统一控制流路径上</strong>。若错误地写成：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">if</span> i &lt; size <span class="hljs-keyword">and</span> j &lt; size:
+    <span class="hljs-keyword">for</span> s <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, size, TPB):
+        ...
+        cuda.syncthreads()  <span class="hljs-comment"># 致命错误：尾块越界线程永远不会到达此处！</span>
+</code></pre>
+<p>在 Test 2 的 <code>Block (2, 2)</code> 中，有 5 个线程满足 <code>i &gt;= 8</code> 或 <code>j &gt;= 8</code>，它们直接跳过 <code>if</code> 块提前退出，而其余 4 个活跃线程在屏障处无限等待这 5 个已退出的线程，造成<strong>硬件级永久死锁（Deadlock）</strong>。正确的做法是让全部线程共同进入 <code>for s in range(0, size, TPB):</code> 循环并共同执行两道屏障，仅把全局内存读写和累加保护在各自的 <code>if</code> Guard 内部。</p>
+<hr>
+<h2 id="进阶硬件洞察从教学-tiled-gemm-到生产级库">进阶硬件洞察：从教学 Tiled GEMM 到生产级库</h2>
+<p>掌握本题的 2D 分块框架后，理解工业界 cuBLAS / CUTLASS / Triton GEMM 内核只需再跨越三层硬件优化：</p>
+<ol>
+<li><strong>Warp 合并访存与维度绑定</strong>：
+<code>GPU-Puzzles</code> 的起始代码将 <code>i</code> 绑定到 <code>.x</code>、<code>j</code> 绑定到 <code>.y</code>。在真实行主序 C/PyTorch 张量中，同 Warp 相邻线程沿 <code>threadIdx.x</code> 递增，应将 <code>threadIdx.x</code> 映射到<strong>列维（最内层连续维 <code>col</code>）</strong>、<code>threadIdx.y</code> 映射到<strong>行维（<code>row</code>）</strong>，从而使 <code>a[row, s + tx]</code> 和 <code>b[s + ty, col]</code> 的全局加载全部合并为单次 128 B 缓存行事务。</li>
+<li><strong>Shared Memory Bank Conflict 与 Padding</strong>：
+NVIDIA GPU 的 Shared Memory 划分为 32 个宽度为 4 B 的存储体（Bank）。当 <code>TPB = 32</code> 且声明 <code>shared[(32, 32)]</code> 时，同一列 <code>b_shared[k, col]</code> 中所有元素落在同一列地址，按列访问 <code>a_shared</code> 若跨步为 32 的倍数会触发 <strong>32-way Bank Conflict</strong>。经典工程解法是声明 <code>cuda.shared.array((TPB, TPB + 1), numba.float32)</code>，额外增加 1 列 Padding 错开行步长，使同列元素均匀分散到 32 个不同 Bank。</li>
+<li><strong>从线程级 Shared Memory 分块到 Register Tiling 与 Tensor Core</strong>：
+本题每个线程只算 1 个输出元素，每次 FMA（2 FLOPs）需执行 2 次 Shared Memory 读取（8 B），在 <code>TPB = 32</code> 下虽然解除了 HBM 瓶颈，却会撞上 Shared Memory 带宽墙。生产级 CUDA 内核会进一步引入 <strong>2D Register Tiling（Thread Coarsening）</strong>，让每个线程在寄存器中维护一个 $8 \times 8$ 的输出子块，每次从 Shared Memory 读取 $8 + 8 = 16$ 个标量即可执行 $8 \times 8 = 64$ 次 FMA（复用率再放大 $4\times$），再配合双缓冲流水（<code>cp.async</code>）隐藏访存延迟。而在块级抽象中，<a href="../triton-p11-matmul/">Triton Puzzle 11：Matrix Multiplication</a> 通过 <code>tl.dot(a_tile, b_tile)</code> 直接将上述 Shared Memory 排布、Bank Conflict 规避与 Tensor Core MMA 指令交由编译器自动生成。</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">维度</th>
+<th style="text-align:left">GPU Puzzle 14（CUDA 线程级手写）</th>
+<th style="text-align:left">Triton Puzzle 11（块级编译抽象）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">编程粒度</td>
+<td style="text-align:left">单线程标量坐标 <code>(i, j)</code> 与 <code>(local_i, local_j)</code></td>
+<td style="text-align:left">单 Program 负责 <code>(B0, B1)</code> 整块张量</td>
+</tr>
+<tr>
+<td style="text-align:left">共享内存管理</td>
+<td style="text-align:left">手动声明 <code>a_shared, b_shared</code> 与协作搬运</td>
+<td style="text-align:left">编译器自动在 SRAM/寄存器间调度加载</td>
+</tr>
+<tr>
+<td style="text-align:left">同步屏障</td>
+<td style="text-align:left">必须手写双 <code>cuda.syncthreads()</code> 防 RAW/WAR</td>
+<td style="text-align:left">块内同步由 Triton 编译器自动插入</td>
+</tr>
+<tr>
+<td style="text-align:left">核心计算原语</td>
+<td style="text-align:left">手写标量 <code>for k in range(TPB): acc += ...</code></td>
+<td style="text-align:left">单条 <code>acc += tl.dot(x_tile, y_tile)</code> 映射 Tensor Core</td>
+</tr>
+<tr>
+<td style="text-align:left">边界处理</td>
+<td style="text-align:left">搬运 Guard + 零填充 + 写回 Guard</td>
+<td style="text-align:left"><code>tl.load(..., mask=..., other=0.0)</code> + <code>tl.store(..., mask=...)</code></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="完整参考题解与逐行剖析">完整参考题解与逐行剖析</h2>
+<p>建议先按上游提示分两步完成：第一步只考虑单块情形通过 Test 1；第二步引入外层滑窗循环与双屏障同时通过 Test 1 与 Test 2，确认 <code>Score (Max Per Thread)</code> 中 Test 2 的 <code>Global Reads</code> 严格等于 <code>6</code>，再展开对照参考题解。</p>
+<details><summary>展开完整参考题解与逐行剖析</summary>
+<h3 id="阶段一单块原型仅适用于-n-le-texttpb-的-test-1">阶段一：单块原型（仅适用于 $N \le \text{TPB}$ 的 Test 1）</h3>
+<p>按照题目提示，先假设整个矩阵能装进单个 <code>TPB × TPB</code> 共享内存块中，只需搬运 1 轮、同步 1 次：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">mm_oneblock_simple</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, b, size: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        a_shared = cuda.shared.array((TPB, TPB), numba.float32)
+        b_shared = cuda.shared.array((TPB, TPB), numba.float32)
+
+        i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
+        j = cuda.blockIdx.y * cuda.blockDim.y + cuda.threadIdx.y
+        local_i = cuda.threadIdx.x
+        local_j = cuda.threadIdx.y
+
+        <span class="hljs-keyword">if</span> i &lt; size <span class="hljs-keyword">and</span> j &lt; size:
+            a_shared[local_i, local_j] = a[i, j]
+            b_shared[local_i, local_j] = b[i, j]
+        cuda.syncthreads()
+
+        <span class="hljs-keyword">if</span> i &lt; size <span class="hljs-keyword">and</span> j &lt; size:
+            acc = <span class="hljs-number">0.0</span>
+            <span class="hljs-keyword">for</span> k <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(size):
+                acc += a_shared[local_i, k] * b_shared[k, local_j]
+            out[i, j] = acc
+
+    <span class="hljs-keyword">return</span> call
+</code></pre>
+<p>当矩阵扩大到 <code>SIZE = 8 &gt; TPB = 3</code> 时，单块缓存只能容纳 $3 \times 3$ 元素，必须把上述单次搬运升级为沿公共维 <code>k</code> 的多轮滑窗累加。</p>
+<hr>
+<h3 id="阶段二完整验证题解同时通过-test-1-与-test-2hard-case-严格-6-次-global-reads">阶段二：完整验证题解（同时通过 Test 1 与 Test 2，Hard Case 严格 6 次 Global Reads）</h3>
+<pre><code class="hljs language-python">TPB = <span class="hljs-number">3</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">mm_oneblock_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, b, size: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        a_shared = cuda.shared.array((TPB, TPB), numba.float32)
+        b_shared = cuda.shared.array((TPB, TPB), numba.float32)
+
+        i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
+        j = cuda.blockIdx.y * cuda.blockDim.y + cuda.threadIdx.y
+        local_i = cuda.threadIdx.x
+        local_j = cuda.threadIdx.y
+
+        acc = <span class="hljs-number">0.0</span>
+        <span class="hljs-keyword">for</span> s <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, size, TPB):
+            <span class="hljs-keyword">if</span> i &lt; size <span class="hljs-keyword">and</span> s + local_j &lt; size:
+                a_shared[local_i, local_j] = a[i, s + local_j]
+            <span class="hljs-keyword">else</span>:
+                a_shared[local_i, local_j] = <span class="hljs-number">0.0</span>
+
+            <span class="hljs-keyword">if</span> s + local_i &lt; size <span class="hljs-keyword">and</span> j &lt; size:
+                b_shared[local_i, local_j] = b[s + local_i, j]
+            <span class="hljs-keyword">else</span>:
+                b_shared[local_i, local_j] = <span class="hljs-number">0.0</span>
+
+            cuda.syncthreads()
+
+            <span class="hljs-keyword">if</span> i &lt; size <span class="hljs-keyword">and</span> j &lt; size:
+                <span class="hljs-keyword">for</span> k <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(TPB):
+                    <span class="hljs-keyword">if</span> s + k &lt; size:
+                        acc += a_shared[local_i, k] * b_shared[k, local_j]
+
+            cuda.syncthreads()
+
+        <span class="hljs-keyword">if</span> i &lt; size <span class="hljs-keyword">and</span> j &lt; size:
+            out[i, j] = acc
+
+    <span class="hljs-keyword">return</span> call
+</code></pre>
+<h3 id="逐行机制剖析">逐行机制剖析</h3>
+<ol>
+<li><strong><code>acc = 0.0</code></strong>
+在线程私有寄存器中初始化部分内积累加器。整个滑窗循环的所有乘加运算全部在寄存器内完成，完全避免对全局内存 <code>out[i, j]</code> 反复执行读-改-写。</li>
+<li><strong><code>for s in range(0, size, TPB):</code></strong>
+沿矩阵乘法的公共规约维（<code>a</code> 的列维、<code>b</code> 的行维）以步长 <code>TPB = 3</code> 滑动窗口。
+<ul>
+<li>在 Test 1（<code>size = 2</code>）下：<code>s</code> 取 <code>[0]</code>，共 1 轮。</li>
+<li>在 Test 2（<code>size = 8</code>）下：<code>s</code> 取 <code>[0, 3, 6]</code>，共 3 轮。
+注意块内所有线程（含越界线程）循环次数完全一致，确保不会发生控制流分歧导致屏障失配。</li>
+</ul>
+</li>
+<li><strong><code>a_shared[local_i, local_j] = a[i, s + local_j]</code> 与独立 Guard + 零填充</strong>
+当前线程将全局子块 $A^{(b_x, s/T)}$ 中对应 <code>(local_i, local_j)</code> 的元素搬入共享内存。Guard 条件 <code>i &lt; size and s + local_j &lt; size</code> 与 <code>j</code> 完全无关；越界槽位显式写 <code>0.0</code>，防止残留上一轮数据或未初始化值。</li>
+<li><strong><code>b_shared[local_i, local_j] = b[s + local_i, j]</code> 与独立 Guard + 零填充</strong>
+对称地将全局子块 $B^{(s/T, b_y)}$ 中对应槽位搬入共享内存，Guard 条件 <code>s + local_i &lt; size and j &lt; size</code> 与 <code>i</code> 完全无关。</li>
+<li><strong>第 1 道 <code>cuda.syncthreads()</code></strong>
+消除 <strong>RAW 冒险</strong>：强制等待本块内全部 9 个线程把当前轮的 <code>a_shared</code> 与 <code>b_shared</code> 写入完毕，然后才允许任何线程读取他人搬运的数据。</li>
+<li><strong><code>if i &lt; size and j &lt; size:</code> + <code>for k in range(TPB): if s + k &lt; size: acc += a_shared[local_i, k] * b_shared[k, local_j]</code></strong>
+<ul>
+<li>外层 <code>if i &lt; size and j &lt; size:</code> 仅保护计算本身（不包裹屏障），避免无效输出线程做无意义的共享内存读取。</li>
+<li>内层 <code>for k in range(TPB):</code> 配合 <code>if s + k &lt; size:</code> 精确执行当前窗口内的有效乘积累加：在 Test 1 中仅执行 <code>k = 0, 1</code>（4 次 Shared Reads），在 Test 2 的末轮 <code>s = 6</code> 中仅执行 <code>k = 0, 1</code>（总计 16 次 Shared Reads）。</li>
+<li><strong>工程变体对比</strong>：在真实 CUDA C++ / Numba 生产内核中，由于前面已经做了 <code>else: ... = 0.0</code> 零填充，去掉 <code>if s + k &lt; size:</code> 直接无分支跑满 <code>for k in range(TPB):</code>（依赖 $0 \times 0 = 0$）可以完全消除内层循环分支判断，方便编译器展开指令；其代价仅是在尾块末轮多执行 2 次零值 Shared Reads（在 <code>lib.py</code> 中会显示为 Test 1 <code>Shared Reads = 6</code>、Test 2 <code>Shared Reads = 18</code>，且符号追踪会绘制指向未写入缓存槽的空连线）。上面给出的版本同时保留零填充与 <code>s + k &lt; size</code> 守卫，兼顾硬件安全性与 <code>lib.py</code> 精确追踪得分。</li>
+</ul>
+</li>
+<li><strong>第 2 道 <code>cuda.syncthreads()</code></strong>
+消除 <strong>WAR 冒险</strong>：强制等待本块所有线程完成当前轮 <code>k</code> 循环对 <code>a_shared</code>、<code>b_shared</code> 的全部读取，再进入下一轮 <code>s + TPB</code> 覆写这两块共享内存。</li>
+<li><strong><code>if i &lt; size and j &lt; size: out[i, j] = acc</code></strong>
+全部滑窗轮次结束后，仅由合法输出坐标线程将寄存器累加结果一次性写回全局显存，总计恰好 <strong>1 次 Global Write</strong>。</li>
+</ol>
+<h3 id="访存得分与朴素基线对照">访存得分与朴素基线对照</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">指标（<code>Block 0 0</code> Max Per Thread）</th>
+<th style="text-align:center">Test 1 朴素基线</th>
+<th style="text-align:center">Test 1 分块题解</th>
+<th style="text-align:center">Test 2 朴素基线</th>
+<th style="text-align:center">Test 2 分块题解</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Global Reads</strong></td>
+<td style="text-align:center"><code>4</code></td>
+<td style="text-align:center"><strong><code>2</code></strong>（$-50\%$）</td>
+<td style="text-align:center"><code>16</code></td>
+<td style="text-align:center"><strong><code>6</code></strong>（$-62.5\%$）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Global Writes</strong></td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>1</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Shared Reads</strong></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>4</code></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>16</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Shared Writes</strong></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>2</code></td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>6</code></td>
+</tr>
+</tbody>
+</table></div>
+</details>
+<hr>
+<h2 id="常见错误陷阱与工程排查清单">常见错误、陷阱与工程排查清单</h2>
+<p>Tiled GEMM 的 Bug 极具隐蔽性——很多错误在 <code>SIZE = 2</code>（单块、单轮）或对称输入矩阵上能侥幸通过，但一到多块大矩阵或真实多 Warp GPU 上就会立刻崩溃或产生静默错误。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">错误类型</th>
+<th style="text-align:left">典型错误代码</th>
+<th style="text-align:left">底层后果与症状</th>
+<th style="text-align:left">正确修复方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>1. 漏写第 2 道 <code>syncthreads()</code></strong></td>
+<td style="text-align:left">循环末尾不调用第二次 <code>cuda.syncthreads()</code></td>
+<td style="text-align:left">引发 <strong>WAR 竞争</strong>：快 Warp 进入下一轮 <code>s</code> 覆写 <code>a_shared</code>/<code>b_shared</code>，破坏慢 Warp 当前轮的内积读取；Test 1 因只有 1 轮会侥幸通过，Test 2 与真实 GPU 必错</td>
+<td style="text-align:left">循环内必须成对使用两道 <code>cuda.syncthreads()</code>：搬运后一道防 RAW，计算后一道防 WAR</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2. 把 <code>syncthreads()</code> 放进越界 Guard 内</strong></td>
+<td style="text-align:left"><code>if i &lt; size and j &lt; size:</code> 包裹整个 <code>for s</code> 循环</td>
+<td style="text-align:left">Test 2 尾块（如 <code>Block 2 2</code>）中 <code>i &gt;= 8</code> 或 <code>j &gt;= 8</code> 的线程跳过屏障提前退出，其余线程永久挂起（<strong>Deadlock</strong>），且还会漏搬运同块有效线程需要的 <code>a</code>/<code>b</code> 元素</td>
+<td style="text-align:left">所有线程无条件进入 <code>for s</code> 并共同到达两道屏障；仅将全局读写与累加放入独立 Guard</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>3. 既未零填充又漏掉 <code>s + k &lt; size</code></strong></td>
+<td style="text-align:left">搬运越界时不写 <code>0.0</code>，且内层直接 <code>for k in range(TPB)</code></td>
+<td style="text-align:left">末轮 <code>s = 6</code> 时，<code>k = 2</code> 对应的 <code>a_shared[li, 2]</code> 与 <code>b_shared[2, lj]</code> 残留第 2 轮（<code>s = 3</code>）的旧值，被错误累加进最终结果，造成全矩阵所有元素偏大</td>
+<td style="text-align:left">搬运越界分支显式写 <code>0.0</code>，并建议在 <code>lib.py</code> 中配合 <code>if s + k &lt; size:</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>4. 滑动维与局部坐标错配</strong></td>
+<td style="text-align:left">写成 <code>a[i, s + local_i]</code> 或 <code>b[s + local_j, j]</code></td>
+<td style="text-align:left">对 <code>a</code> 来说同一行内不同列线程反复读同一列元素，导致 <code>a_shared</code> 载入转置后的错误切片；因为本题 <code>inp2 = inp1.T</code> 具有对称性，部分对称位置可能掩盖错误但非对角元素出错</td>
+<td style="text-align:left">牢记<strong>槽位下标与滑动轴对齐</strong>：<code>a_shared[local_i, local_j] ← a[i, s + local_j]</code>，<code>b_shared[local_i, local_j] ← b[s + local_i, j]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>5. 共享内存误用全局下标</strong></td>
+<td style="text-align:left"><code>a_shared[i, j] = a[i, s + local_j]</code></td>
+<td style="text-align:left"><code>Block 0 0</code> 外所有块的全局坐标 <code>i &gt;= 3</code> 或 <code>j &gt;= 3</code> 超出 <code>(3, 3)</code> 静态共享内存范围，触发 <code>IndexError</code> / 非法共享内存访问</td>
+<td style="text-align:left">Shared Memory 是块内私有空间，下标永远只能使用 <code>local_i, local_j, k ∈ [0, TPB)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>6. 直接向 <code>out[i, j]</code> 累加</strong></td>
+<td style="text-align:left">省去 <code>acc</code>，每轮写 <code>out[i, j] += a_shared[...] * b_shared[...]</code></td>
+<td style="text-align:left">将单次 Global Write 恶化为 $N$ 次全局内存读-改-写，严重拉高 <code>Global Reads / Writes</code> 计数并摧毁带宽优势</td>
+<td style="text-align:left">使用标量局部变量 <code>acc = 0.0</code> 在寄存器中累加，循环结束后一次性写回 <code>out[i, j] = acc</code></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="工程自检问答">工程自检问答</h2>
+<details class="problem-details"><summary>自检 1：如果将 Test 2 的矩阵规模扩大为 N = 1024、分块尺寸设为 TPB = 32，单个线程需要执行多少次 Global Reads？与朴素矩阵乘法相比，全网格的 HBM 读取总字节数（FP32）各是多少？</summary><div class="details-body"><ol>
+<li><strong>滑窗轮数与单线程 Global Reads</strong>：
+\[P = \left\lceil \frac{1024}{32} \right\rceil = 32\ \text{轮}\]
+每轮每个线程各读取 1 个 <code>a</code> 元素与 1 个 <code>b</code> 元素，因此单线程总计：
+\[R_{\text{thread}} = 2 \times 32 = 64\ \text{次 Global Reads}\]
+（朴素实现单线程需 $2 \times 1024 = 2048$ 次，严格缩减 $32\times$。）</li>
+<li><strong>全网格 HBM 读取总字节数（FP32，每元素 4 B）</strong>：
+<ul>
+<li><strong>朴素实现</strong>：
+\[Q_{\text{naive}}^{\text{read}} = 2 \times 1024^3 \times 4\ \text{B} = 8 \times 1024^3\ \text{B} = 8\ \text{GiB} \approx 8.59\ \text{GB}\]</li>
+<li><strong>分块实现（<code>TPB = 32</code>）</strong>：
+\[Q_{\text{tiled}}^{\text{read}} = \frac{8\ \text{GiB}}{32} = 256\ \text{MiB} \approx 0.27\ \text{GB}\]
+（可以在上方交互计算器中将 <code>N = 1024</code>、<code>TILE = 32</code> 对照核验数值！）</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自检 2：在 Test 2（SIZE = 8, TPB = 3, Grid = Coord(3, 3)）中，Block (1, 2) 负责输出矩阵的哪一块区域？该块内是否存在输出越界但仍必须从全局显存加载数据的线程？请举例说明。</summary><div class="details-body"><ol>
+<li><strong><code>Block (1, 2)</code> 覆盖的全局坐标范围</strong>：
+<ul>
+<li>行坐标 $i = 1 \times 3 + \text{local\_i} \in \{3, 4, 5\}$（全部 <code>&lt; 8</code>，无行越界）。</li>
+<li>列坐标 $j = 2 \times 3 + \text{local\_j} \in \{6, 7, \mathbf{8}\}$（<code>local_j = 2</code> 时 $j = 8$ 越界）。</li>
+<li>因此该块负责计算输出子块 <code>out[3:6, 6:8]</code>（共 $3 \times 2 = 6$ 个有效输出元素）。</li>
+</ul>
+</li>
+<li><strong>输出越界但仍必须参与全局加载的线程</strong>：
+<strong>存在！</strong> 以线程 <code>(local_i = 0, local_j = 2)</code> 为例，其全局输出坐标为 <code>(i = 3, j = 8)</code>，因 $j = 8 \ge 8$ 属于输出越界线程，最终不会写入 <code>out</code>。但在滑窗第 1 轮（<code>s = 0</code>）和第 2 轮（<code>s = 3</code>）中：
+<ul>
+<li>搬运 <code>a_shared[0, 2]</code> 的条件是 <code>i &lt; 8 and s + local_j &lt; 8</code>：在 <code>s = 0</code> 时为 <code>3 &lt; 8 and 2 &lt; 8</code>（<strong>成立</strong>），必须负责加载 <code>a[3, 2]</code>；在 <code>s = 3</code> 时为 <code>3 &lt; 8 and 5 &lt; 8</code>（<strong>成立</strong>），必须负责加载 <code>a[3, 5]</code>！</li>
+<li>若错误地用 <code>if i &lt; size and j &lt; size:</code> 拦截了该线程，<code>a_shared[0, 2]</code> 将丢失 <code>a[3, 2]</code> 与 <code>a[3, 5]</code>，直接导致同块有效线程 <code>(0, 0)</code> 与 <code>(0, 1)</code> 计算 <code>out[3, 6]</code>、<code>out[3, 7]</code> 时结果错误。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自检 3：为什么在单块 1 线程 1 元素的设定下，不能通过把 TPB 无限增大到 128 来获得 128× 的 HBM 带宽缩减？请从硬件约束量化说明。</summary><div class="details-body"><p>将 <code>TPB</code> 增至 $128$ 会同时触犯两道硬性硬件墙：</p>
+<ol>
+<li><strong>单 Block 最大线程数上限</strong>：NVIDIA GPU 单个 Thread Block 最多允许 <strong>1024 个线程</strong>。2D 正方形块满足 $T^2 \le 1024 \implies T \le 32$；<code>TPB = 128</code> 需要 $128^2 = 16384$ 个线程，核函数直接无法启动（<code>cudaErrorInvalidConfiguration</code>）。</li>
+<li><strong>SM Shared Memory 容量上限</strong>：FP32 下每块需占用 $8 T^2$ 字节。当 $T = 128$ 时，单块就需要 $8 \times 128^2 = 131072\ \text{B} = 128\ \text{KiB}$ 的共享内存，已超过大多数 GPU 单个 SM 的默认静态 Shared Memory 配额（48 KiB），即便通过动态扩展勉强容纳也只能常驻 1 个 Block，导致 Occupancy 暴跌无法隐藏访存延迟。</li>
+</ol>
+<p>突破 $T = 32$ 的工程正道是 <strong>Thread Coarsening（寄存器分块）</strong>：保持单块线程数在 128–256（例如 $16 \times 16$），让每个线程在寄存器中负责计算一个 $8 \times 8$ 的输出微块（Micro-tile），从而在线程数合规的前提下支撑 $128 \times 128$ 的 Shared Memory 分块尺寸。</p>
+</div></details>
+<hr>
+<h2 id="知识衔接">知识衔接</h2>
+<ul>
+<li><strong>上一步回顾</strong>：<a href="../gpu-p13-axis-sum/">GPU Puzzle 13：Axis Sum（批处理二维轴规约）</a> 与 <a href="../gpu-p10-dot-product/">GPU Puzzle 10：Dot Product（共享内存向量点积）</a>——从单向量内积与批量轴规约，自然过渡到矩阵乘法的批量行列内积与二维数据复用。</li>
+<li><strong>双轨对照（Triton 块级实现）</strong>：<a href="../triton-p11-matmul/">Triton Puzzle 11：Matrix Multiplication（3D 批处理矩阵乘）</a>——看同一套分块滑窗思想如何在 Triton 中化简为 <code>for k in range(0, MID, B_MID)</code> 与单条 Tensor Core 原语 <code>tl.dot</code>，并进一步延伸到 <a href="../triton-p12-quant-matmul/">Triton Puzzle 12：Quantized Matrix Mult（W4A16 量化矩阵乘）</a>。</li>
+<li><strong>开启 Triton 轨道</strong>：如果你是按顺序完成全部 14 道 CUDA GPU Puzzles，下一步即可无缝进入 <a href="../triton-p01-const-add/">Triton Puzzle 1：Constant Add</a>，体验从标量线程级向块级 SPMD 的范式跃迁。</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../gpu-p13-axis-sum/"><span class="pager-dir">← 上一章 (GPU P13)</span><span class="pager-title">GPU P13：Axis Sum</span></a>
+        <a class="pager-card next" href="../triton-p01-const-add/"><span class="pager-dir">下一章 (Triton P01) →</span><span class="pager-title">Triton P1：Const Add</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#题目规格张量形状与原版数据流图">题目规格、张量形状与原版数据流图</a></li><li class="toc-h3"><a href="#题目要求">题目要求</a></li><li class="toc-h3"><a href="#双测试用例规格与启动配置">双测试用例规格与启动配置</a></li><li class="toc-h3"><a href="#原版数据流图">原版数据流图</a></li><li class="toc-h2"><a href="#原版起始代码与测试脚手架">原版起始代码与测试脚手架</a></li><li class="toc-h2"><a href="#硬件原理索引映射与数学推导">硬件原理、索引映射与数学推导</a></li><li class="toc-h3"><a href="#1-朴素矩阵乘法的算术强度瓶颈">1. 朴素矩阵乘法的算术强度瓶颈</a></li><li class="toc-h3"><a href="#2-分块矩阵乘法的代数推导沿公共维-k-切分">2. 分块矩阵乘法的代数推导（沿公共维 $k$ 切分）</a></li><li class="toc-h3"><a href="#3-双坐标系协作搬运与非对齐边界裁剪">3. 双坐标系协作搬运与非对齐边界裁剪</a></li><li class="toc-h3"><a href="#4-访存压缩倍率算术强度与-smem-容量权衡">4. 访存压缩倍率、算术强度与 SMEM 容量权衡</a></li><li class="toc-h2"><a href="#交互实验探索分块尺寸与-hbm-带宽缩减规律">交互实验：探索分块尺寸与 HBM 带宽缩减规律</a></li><li class="toc-h3"><a href="#5-为什么滑窗循环内必须放置两道-cudasyncthreads">5. 为什么滑窗循环内必须放置两道 cuda.syncthreads()？</a></li><li class="toc-h2"><a href="#进阶硬件洞察从教学-tiled-gemm-到生产级库">进阶硬件洞察：从教学 Tiled GEMM 到生产级库</a></li><li class="toc-h2"><a href="#完整参考题解与逐行剖析">完整参考题解与逐行剖析</a></li><li class="toc-h3"><a href="#阶段一单块原型仅适用于-n-le-texttpb-的-test-1">阶段一：单块原型（仅适用于 $N \le \text{TPB}$ 的 Test 1）</a></li><li class="toc-h3"><a href="#阶段二完整验证题解同时通过-test-1-与-test-2hard-case-严格-6-次-global-reads">阶段二：完整验证题解（同时通过 Test 1 与 Test 2，Hard Case 严格 6 次 Global Reads）</a></li><li class="toc-h3"><a href="#逐行机制剖析">逐行机制剖析</a></li><li class="toc-h3"><a href="#访存得分与朴素基线对照">访存得分与朴素基线对照</a></li><li class="toc-h2"><a href="#常见错误陷阱与工程排查清单">常见错误、陷阱与工程排查清单</a></li><li class="toc-h2"><a href="#工程自检问答">工程自检问答</a></li><li class="toc-h2"><a href="#知识衔接">知识衔接</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

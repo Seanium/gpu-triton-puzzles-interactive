@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Triton Puzzle 12：Quantized Matrix Mult（W4A16 量化矩阵乘） · GPU & Triton Puzzles 交互精学版</title>
+  <meta name="description" content="INT4 位打包解包（&gt;&gt; / &amp; 0xF）、分组 Scale/Offset 反量化与融合累加" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">GPU × Triton Puzzles<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://seanium.github.io/ai-infra-learning-hub/" target="_blank" rel="noopener" aria-label="AI Infra 学习导航" title="AI Infra 学习导航">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="1"/><rect x="2" y="9.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9.5" width="4.5" height="4.5" rx="1"/></svg>
+      </a>
+      <a class="icon-btn" href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">GPU-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">Triton-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/gpu-triton-puzzles-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与执行模型</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">总览</span><span>双轨题库总览</span></a>
+<div class="sidebar-group-title">GPU Puzzles (CUDA 线程级)</div>
+<a class="nav-link" href="../gpu-p01-map/"><span class="nav-part">GPU P01</span><span>GPU P1：Map</span></a>
+<a class="nav-link" href="../gpu-p02-zip/"><span class="nav-part">GPU P02</span><span>GPU P2：Zip</span></a>
+<a class="nav-link" href="../gpu-p03-guards/"><span class="nav-part">GPU P03</span><span>GPU P3：Guards</span></a>
+<a class="nav-link" href="../gpu-p04-map-2d/"><span class="nav-part">GPU P04</span><span>GPU P4：Map 2D</span></a>
+<a class="nav-link" href="../gpu-p05-broadcast/"><span class="nav-part">GPU P05</span><span>GPU P5：Broadcast</span></a>
+<a class="nav-link" href="../gpu-p06-blocks/"><span class="nav-part">GPU P06</span><span>GPU P6：Blocks</span></a>
+<a class="nav-link" href="../gpu-p07-blocks-2d/"><span class="nav-part">GPU P07</span><span>GPU P7：Blocks 2D</span></a>
+<a class="nav-link" href="../gpu-p08-shared/"><span class="nav-part">GPU P08</span><span>GPU P8：Shared</span></a>
+<a class="nav-link" href="../gpu-p09-pooling/"><span class="nav-part">GPU P09</span><span>GPU P9：Pooling</span></a>
+<a class="nav-link" href="../gpu-p10-dot-product/"><span class="nav-part">GPU P10</span><span>GPU P10：Dot Product</span></a>
+<a class="nav-link" href="../gpu-p11-conv1d/"><span class="nav-part">GPU P11</span><span>GPU P11：1D Conv</span></a>
+<a class="nav-link" href="../gpu-p12-prefix-sum/"><span class="nav-part">GPU P12</span><span>GPU P12：Prefix Sum</span></a>
+<a class="nav-link" href="../gpu-p13-axis-sum/"><span class="nav-part">GPU P13</span><span>GPU P13：Axis Sum</span></a>
+<a class="nav-link" href="../gpu-p14-matmul/"><span class="nav-part">GPU P14</span><span>GPU P14：MatMul</span></a>
+<div class="sidebar-group-title">Triton Puzzles (Block 级)</div>
+<a class="nav-link" href="../triton-p01-const-add/"><span class="nav-part">Triton P01</span><span>Triton P1：Const Add</span></a>
+<a class="nav-link" href="../triton-p02-const-add-block/"><span class="nav-part">Triton P02</span><span>Triton P2：Const Block</span></a>
+<a class="nav-link" href="../triton-p03-outer-add/"><span class="nav-part">Triton P03</span><span>Triton P3：Outer Add</span></a>
+<a class="nav-link" href="../triton-p04-outer-add-block/"><span class="nav-part">Triton P04</span><span>Triton P4：Outer Block</span></a>
+<a class="nav-link" href="../triton-p05-fused-outer-mul/"><span class="nav-part">Triton P05</span><span>Triton P5：Fused Mul</span></a>
+<a class="nav-link" href="../triton-p06-fused-bwd/"><span class="nav-part">Triton P06</span><span>Triton P6：Backward</span></a>
+<a class="nav-link" href="../triton-p07-long-sum/"><span class="nav-part">Triton P07</span><span>Triton P7：Long Sum</span></a>
+<a class="nav-link" href="../triton-p08-long-softmax/"><span class="nav-part">Triton P08</span><span>Triton P8：Long Softmax</span></a>
+<a class="nav-link" href="../triton-p09-flashattn/"><span class="nav-part">Triton P09</span><span>Triton P9：FlashAttn</span></a>
+<a class="nav-link" href="../triton-p10-conv2d/"><span class="nav-part">Triton P10</span><span>Triton P10：Conv2D</span></a>
+<a class="nav-link" href="../triton-p11-matmul/"><span class="nav-part">Triton P11</span><span>Triton P11：MatMul</span></a>
+<a class="nav-link active" href="../triton-p12-quant-matmul/"><span class="nav-part">Triton P12</span><span>Triton P12：INT4 GEMM</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Triton P12 · 交互精学版</div>
+        <h1 class="chapter-title">Triton Puzzle 12：Quantized Matrix Mult（W4A16 量化矩阵乘）</h1>
+        <p class="chapter-subtitle">INT4 位打包解包（&gt;&gt; / &amp; 0xF）、分组 Scale/Offset 反量化与融合累加</p>
+        <div class="chapter-meta">
+          <span>原仓库：<a href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">srush/GPU-Puzzles ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">srush/Triton-Puzzles ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>本节实现低比特权重量化矩阵乘法（Quantized Matrix Multiplication）的片上融合核函数：权重矩阵以 4-bit 整数形式紧凑打包存储于 <code>int32</code> 数组中（每个 <code>int32</code> 容纳 <code>FPINT = 8</code> 个权重），每 <code>GROUP = 8</code> 个权重共享 1 个 FP32 缩放因子 <code>scale</code> 与 1 个 4-bit 偏移零点 <code>offset</code>（同样按 8 个一组打包进 <code>int32</code>），激活矩阵 <code>activation</code> 则保持标准 FP32 存储。核函数在片上寄存器中即时完成<strong>位解包（Bit Unpacking）与线性反量化（Dequantization）</strong>，直接送入 <code>tl.dot</code> 累加，避免将反量化后的完整浮点权重矩阵写回 HBM。该模式是大模型推理引擎（如 GPTQ、AWQ、Marlin 与 bitsandbytes W4A16 内核）的最小完整原型。</p>
+<h2 id="题目规格张量布局与上游勘误">题目规格、张量布局与上游勘误</h2>
+<p>给定分组量化参数 <code>scale</code>、<code>offset</code>（题面与图示称 <code>shift</code>）、位打包权重 <code>weight</code> 与浮点激活 <code>activation</code>，上游 Notebook（Cell 46）给出的数学表达式为：</p>
+<p>\[z_{j, k} = \sum_{l} sc_{j, \frac{l}{g}} (w_{j, l} - sh_{j, \frac{l}{g}}) \times y_{l, k} \quad \text{for } i = 1\ldots N_2,\; j = 1\ldots N_0,\; k = 1\ldots N_1\]</p>
+<p>对照参考规范 <code>quant_dot_spec</code>（0-based 下标）写出严格等价的矩阵乘与位解包定义：设 $\text{FPINT} = 32 / 4 = 8$、分组大小 $G = \text{GROUP} = 8$，对任意输出坐标 $(j, k) \in \{0, \dots, N_0 - 1\} \times \{0, \dots, N_1 - 1\}$ 与内积下标 $l \in \{0, \dots, \text{MID} - 1\}$，记分组下标 $g = \lfloor l / G \rfloor$，则：</p>
+<p>\[z_{j, k} = \sum_{l=0}^{\text{MID}-1} \widehat{W}_{j, l} \cdot y_{l, k}, \qquad \widehat{W}_{j, l} = \text{scale}_{j, g} \cdot \left(w_{j, l} - \text{offset}_{j, g}\right)\]</p>
+<p>其中 4-bit 无符号权重 $w_{j, l} \in \{0, 1, \dots, 15\}$ 与 4-bit 无符号零点 $\text{offset}_{j, g} \in \{0, 1, \dots, 15\}$ 分别从底层打包 <code>int32</code> 张量按位提取：</p>
+<p>\[w_{j, l} = \left(W^{\text{packed}}_{j, \, \lfloor l / \text{FPINT} \rfloor} \gg 4(l \bmod \text{FPINT})\right) \mathbin{\&} \text{0xF}\]</p>
+<p>\[\text{offset}_{j, g} = \left(O^{\text{packed}}_{j, \, \lfloor g / \text{FPINT} \rfloor} \gg 4(g \bmod \text{FPINT})\right) \mathbin{\&} \text{0xF}\]</p>
+<p>张量形态、内存步长与评测框架配置汇总如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">规格项</th>
+<th style="text-align:left">参数值 / 张量形态</th>
+<th style="text-align:left">数据类型与初始化</th>
+<th style="text-align:left">说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>缩放因子 <code>scale</code></strong></td>
+<td style="text-align:left"><code>Float32[Tensor, &quot;32 8&quot;]</code></td>
+<td style="text-align:left">FP32，<code>torch.rand - 0.5</code></td>
+<td style="text-align:left">逻辑形态 <code>(N0, MID // GROUP)</code>，行步长 <code>MID // GROUP = 8</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>分组零点 <code>offset</code></strong></td>
+<td style="text-align:left"><code>Int32[Tensor, &quot;32&quot;]</code></td>
+<td style="text-align:left">有符号 INT32，<code>randint(-1e5, 1e5)</code></td>
+<td style="text-align:left">逻辑形态 <code>(N0, MID // (GROUP * FPINT))</code>，本题 <code>64 // 64 = 1</code> 退化为 1D</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>打包权重 <code>weight</code></strong></td>
+<td style="text-align:left"><code>Int32[Tensor, &quot;32 8&quot;]</code></td>
+<td style="text-align:left">有符号 INT32，<code>randint(-1e5, 1e5)</code></td>
+<td style="text-align:left">逻辑形态 <code>(N0, MID // FPINT)</code>，行步长 <code>MID // FPINT = 8</code>；解包后为 <code>(32, 64)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>输入激活 <code>activation</code></strong></td>
+<td style="text-align:left"><code>Float32[Tensor, &quot;64 32&quot;]</code></td>
+<td style="text-align:left">FP32，<code>torch.rand - 0.5</code></td>
+<td style="text-align:left">逻辑形态 <code>(MID, N1)</code>，行步长 <code>N1 = 32</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>输出矩阵 <code>z</code></strong></td>
+<td style="text-align:left"><code>Float32[Tensor, &quot;32 32&quot;]</code></td>
+<td style="text-align:left">FP32，预分配输出缓冲区</td>
+<td style="text-align:left">逻辑形态 <code>(N0, N1)</code>，行步长 <code>N1 = 32</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>打包与分组常量</strong></td>
+<td style="text-align:left"><code>FPINT = 8</code>, <code>GROUP = 8</code></td>
+<td style="text-align:left">编译期整数常量</td>
+<td style="text-align:left">每 <code>int32</code> 打包 8 个 4-bit 值；每 8 个权重共享 1 组 <code>(scale, offset)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>尺寸参数 <code>nelem</code></strong></td>
+<td style="text-align:left"><code>{&quot;N0&quot;: 32, &quot;N1&quot;: 32, &quot;MID&quot;: 64}</code></td>
+<td style="text-align:left">标量整数</td>
+<td style="text-align:left"><code>N0</code> 为左矩阵行数，<code>N1</code> 为右矩阵列数，<code>MID</code> 为内积归约维</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>分块参数 <code>B</code></strong></td>
+<td style="text-align:left"><code>{&quot;B0&quot;: 16, &quot;B1&quot;: 16, &quot;B_MID&quot;: 64}</code></td>
+<td style="text-align:left"><code>tl.constexpr</code></td>
+<td style="text-align:left">输出分块 $16 \times 16$；内积步长 <code>B_MID = 64</code> 恰好等于 <code>GROUP * FPINT</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>实际启动网格 <code>grid</code></strong></td>
+<td style="text-align:left"><code>(2, 2, 1)</code></td>
+<td style="text-align:left">2D Program Grid</td>
+<td style="text-align:left">$\text{cdiv}(32, 16) \times \text{cdiv}(32, 16) \times 1$，共 4 个并行 Program 实例</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>正确性判据</strong></td>
+<td style="text-align:left"><code>torch.allclose(z, z_, rtol=1e-3, atol=1e-3)</code></td>
+<td style="text-align:left"><code>triton-viz</code> 零越界追踪</td>
+<td style="text-align:left">需同时通过数值容差与全部 <code>tl.load</code>/<code>tl.store</code> 地址边界检查</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/triton/triton_puzzle_12_quantized_matrix_mult_c47_0.png" alt="Triton Puzzle 12 (Quantized Matrix Mult) 分组量化与 4-bit 位打包映射示意图：自上而下依次展示真实浮点权重 true weight（浅蓝色块）、按 8 槽位 4-bit 打包的 weight、同样按 8×4-bit 打包的偏移量 shift（首槽标注位宽 4）以及每组 1 个 32-bit 浮点缩放因子 scale（标注位宽 32）；红色连线标明同一分组内的相邻权重取自同一 weight int32 的不同 4-bit 槽位，但共享同一个 4-bit shift 槽位与同一个 32-bit scale，跨分组后则切换至下一组 shift 槽位与下一块 scale" loading="lazy" /><figcaption>Triton Puzzle 12 (Quantized Matrix Mult) 分组量化与 4-bit 位打包映射示意图：自上而下依次展示真实浮点权重 true weight（浅蓝色块）、按 8 槽位 4-bit 打包的 weight、同样按 8×4-bit 打包的偏移量 shift（首槽标注位宽 4）以及每组 1 个 32-bit 浮点缩放因子 scale（标注位宽 32）；红色连线标明同一分组内的相邻权重取自同一 weight int32 的不同 4-bit 槽位，但共享同一个 4-bit shift 槽位与同一个 32-bit scale，跨分组后则切换至下一组 shift 槽位与下一块 scale</figcaption></figure>
+<div class="intuition-box">
+<div class="box-label">上游 Notebook 规格细节与勘误（编写前必读）</div>
+<p>对照 <code>Triton-Puzzles.ipynb</code>（Cell 3、Cell 46、Cell 48），有五处易混淆细节须以 <code>quant_dot_spec</code> 与 <code>test()</code> 的实际语义为准：</p>
+<ol>
+<li><strong>公式残留批处理下标 <code>N2</code></strong>：Cell 46 公式末尾沿用了 <a href="../triton-p11-matmul/">Triton Puzzle 11：Matrix Multiplication</a> 的 <code>i = 1...N_2</code>，但 <code>quant_dot_spec</code> 与 <code>quant_dot_kernel</code> 均为<strong>纯二维矩阵乘</strong>，无 Batch 维，核函数仅使用 <code>pid_0</code> 与 <code>pid_1</code>。</li>
+<li><strong>整除记号与命名对齐</strong>：公式中的 $\frac{l}{g}$ 表示向下取整的整除 <code>l // GROUP</code>；题面正文和图示称零点为 <code>shift</code>（$sh$），而代码参数名为 <code>offset</code>。</li>
+<li><strong>分组方向定位</strong>：题面描述 &quot;for the column of weight&quot; 容易误解为按列纵向分组。实际看 <code>quant_dot_spec</code> 的 <code>scale.expand(-1, 8, GROUP).view(-1, 64)</code> 可知，分组沿每行 $j$ 内部的<strong>列下标 $l \in [0, 64)$</strong>（即内积归约维 <code>MID</code>）横向连续切分，每行分为 $64 / 8 = 8$ 组。</li>
+<li><strong>坐标轴命名沿袭 Puzzle 11</strong>：与 P3–P6（<code>N0</code> 为列、<code>N1</code> 为行）相反，本题与 <a href="../triton-p11-matmul/">Triton Puzzle 11</a> 一致——<strong><code>N0 / B0 / pid_0</code> 对应输出行维</strong>（权重行），<strong><code>N1 / B1 / pid_1</code> 对应输出列维</strong>（激活列）。</li>
+<li><strong><code>FPINT == GROUP == 8</code> 的巧合与 <code>B_MID = 64</code> 的选型逻辑</strong>：本题恰好满足每个 <code>int32</code> 容纳的权重数（<code>FPINT = 8</code>）等于分组大小（<code>GROUP = 8</code>），因此 1 个 <code>offset</code> 的 <code>int32</code> 打包了 8 个分组的零点，正好覆盖 $8 \times 8 = 64$ 个连续权重——这正是测试配置将 <code>B_MID</code> 设为 <code>64</code> 的直接原因。但编写通用内核时，仍应区分 <code>MID // FPINT</code> 与 <code>MID // GROUP</code>，避免将两者硬编码混为一谈。</li>
+</ol>
+</div>
+<h2 id="原始起始代码与测试框架">原始起始代码与测试框架</h2>
+<p>以下为上游 <code>Triton-Puzzles.ipynb</code>（Cell 48）中 Puzzle 12 的完整起始代码与评测入口：</p>
+<pre><code class="hljs language-python">FPINT = <span class="hljs-number">32</span> // <span class="hljs-number">4</span>
+GROUP = <span class="hljs-number">8</span>
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">quant_dot_spec</span>(<span class="hljs-params">scale : Float32[Tensor, <span class="hljs-string">&quot;32 8&quot;</span>],
+                   offset : Int32[Tensor, <span class="hljs-string">&quot;32&quot;</span>],
+                   weight: Int32[Tensor, <span class="hljs-string">&quot;32 8&quot;</span>],
+                   activation: Float32[Tensor, <span class="hljs-string">&quot;64 32&quot;</span>]</span>) -&gt; Float32[Tensor, <span class="hljs-string">&quot;32 32&quot;</span>]:
+    offset = offset.view(<span class="hljs-number">32</span>, <span class="hljs-number">1</span>)
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">extract</span>(<span class="hljs-params">x</span>):
+        over = torch.arange(<span class="hljs-number">8</span>) * <span class="hljs-number">4</span>
+        mask = <span class="hljs-number">2</span>**<span class="hljs-number">4</span> - <span class="hljs-number">1</span>
+        <span class="hljs-keyword">return</span> (x[..., <span class="hljs-literal">None</span>] &gt;&gt; over) &amp; mask
+    scale = scale[..., <span class="hljs-literal">None</span>].expand(-<span class="hljs-number">1</span>, <span class="hljs-number">8</span>, GROUP).contiguous().view(-<span class="hljs-number">1</span>, <span class="hljs-number">64</span>)
+    offset = extract(offset)[..., <span class="hljs-literal">None</span>].expand(-<span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">8</span>, GROUP).contiguous().view(-<span class="hljs-number">1</span>, <span class="hljs-number">64</span>)
+    <span class="hljs-keyword">return</span> ( scale * (extract(weight).view(-<span class="hljs-number">1</span>, <span class="hljs-number">64</span>) - offset))  @ activation
+
+<span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">quant_dot_kernel</span>(<span class="hljs-params">scale_ptr, offset_ptr, weight_ptr, activation_ptr,
+                     z_ptr, N0, N1, MID, B0: tl.constexpr, B1: tl.constexpr, B_MID: tl.constexpr</span>):
+    pid_0 = tl.program_id(<span class="hljs-number">0</span>)
+    pid_1 = tl.program_id(<span class="hljs-number">1</span>)
+    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> add implementation</span>
+
+test(quant_dot_kernel, quant_dot_spec, B={<span class="hljs-string">&quot;B0&quot;</span>: <span class="hljs-number">16</span>, <span class="hljs-string">&quot;B1&quot;</span>: <span class="hljs-number">16</span>, <span class="hljs-string">&quot;B_MID&quot;</span>: <span class="hljs-number">64</span>},
+                                       nelem={<span class="hljs-string">&quot;N0&quot;</span>: <span class="hljs-number">32</span>, <span class="hljs-string">&quot;N1&quot;</span>: <span class="hljs-number">32</span>, <span class="hljs-string">&quot;MID&quot;</span>: <span class="hljs-number">64</span>})
+</code></pre>
+<p>拆解 <code>quant_dot_spec</code> 与 <code>test()</code> 的运行时执行链路：</p>
+<ol>
+<li><strong>有符号整型输入注入</strong>：<code>test()</code> 读取 <code>jaxtyping</code> 注解后，对 <code>Float32</code> 参数（<code>scale</code>、<code>activation</code>、<code>z</code>）调用 <code>torch.rand(*v) - 0.5</code>，而对 <code>Int32</code> 参数（<code>offset</code>、<code>weight</code>）调用 <code>torch.randint(-100000, 100000, v)</code>。这意味着底层传入的 <code>int32</code> 字中<strong>约有一半为负数（最高位 bit 31 为 1）</strong>，位解包逻辑必须对负数严格免疫。</li>
+<li><strong>参考实现的张量变换轨迹</strong>：
+<ul>
+<li><code>extract(x)</code> 将输入在末维升维为 <code>(..., 1)</code>，与位移向量 <code>over = [0, 4, 8, 12, 16, 20, 24, 28]</code> 广播右移并与 <code>mask = 15</code>（<code>0xF</code>）按位与，在末尾展开出长度为 8 的 4-bit 槽位维：
+<ul>
+<li><code>extract(weight)</code>：<code>(32, 8)</code> → <code>(32, 8, 8)</code> → <code>.view(-1, 64)</code> 得 <code>(32, 64)</code>；</li>
+<li><code>extract(offset)</code>：先 <code>.view(32, 1)</code>，再解包得 <code>(32, 1, 8)</code>，接着 <code>[..., None].expand(-1, 1, 8, 8).contiguous().view(-1, 64)</code> 将每个分组的零点复制 <code>GROUP = 8</code> 份，得 <code>(32, 64)</code>；</li>
+<li><code>scale</code>：<code>(32, 8, 1)</code> → <code>.expand(-1, 8, 8).contiguous().view(-1, 64)</code> 将每个缩放因子复制 8 份，得 <code>(32, 64)</code>。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>朴素 PyTorch 实现的内存墙瓶颈</strong>：<code>quant_dot_spec</code> 每一步都通过 <code>.contiguous()</code> 和逐元素运算在 HBM 中分配并读写完整的 <code>(32, 64)</code> 浮点中间张量（展开后的 <code>scale</code>、<code>offset</code>、<code>weight</code> 以及反量化结果），共产生多次全精度矩阵落盘。放在 70B 级大模型推理中，这种先反量化再调 cuBLAS GEMM 的拆解写法不仅吃光显存容量，而且 HBM 流量甚至高于直接读取 FP16 权重。</li>
+</ol>
+<h2 id="硬件执行模型位解包数学推导与带宽收益证明">硬件执行模型、位解包数学推导与带宽收益证明</h2>
+<h3 id="1-4-bit-位打包布局与有符号-int32-算术右移证明">1. 4-bit 位打包布局与有符号 <code>int32</code> 算术右移证明</h3>
+<div class="formula-card">
+<div class="box-label">数学推导：32-bit 二进制补码打包与算术右移掩码不变性</div>
+<p><strong>1. 低位优先（Little-Endian Nibble）打包编码</strong></p>
+<p>在一个 32-bit 机器字中顺序打包 $\text{FPINT} = 8$ 个无符号 4-bit 整数 $q_0, q_1, \dots, q_7 \in \{0, 1, \dots, 15\}$，其无符号 32-bit 解释为：</p>
+<p>\[P_u = \sum_{s=0}^{7} q_s \cdot 2^{4s}, \qquad 0 \le P_u \le 2^{32} - 1\]</p>
+<p>当该 32 位比特串以有符号 <code>int32</code>（二进制补码）读入寄存器时，最高位 $b_{31} = \lfloor q_7 / 8 \rfloor \in \{0, 1\}$ 为符号位，数值表示为：</p>
+<p>\[P = P_u - b_{31} \cdot 2^{32} = -b_{31} \cdot 2^{31} + \sum_{k=0}^{30} b_k \cdot 2^k\]</p>
+<p><strong>2. 算术右移 + 掩码 <code>0xF</code> 对正负数严格等价的证明</strong></p>
+<p>对任意槽位 $s \in \{0, 1, \dots, 7\}$，令位移量 $d = 4s \in \{0, 4, 8, 12, 16, 20, 24, 28\}$。在硬件（CUDA/PTX <code>shr.s32</code>）与 PyTorch/Triton 中，有符号 <code>int32</code> 的 <code>&gt;&gt;</code> 执行<strong>算术右移</strong>：将所有比特右移 $d$ 位，并用符号位 $b_{31}$ 填充高 $d$ 位（即位 $31, 30, \dots, 32 - d$）。右移后的第 $m$ 位（$0 \le m \le 31$）为：</p>
+<p>\[\text{bit}_m(P \gg 4s) = \begin{cases} b_{4s + m}, & 0 \le m \le 31 - 4s \\ b_{31}, & 32 - 4s \le m \le 31 \end{cases}\]</p>
+<p>检验 $m \in \{0, 1, 2, 3\}$（最低 4 位）：由于 $s \le 7$，恒有 $31 - 4s \ge 31 - 28 = 3$，因此<strong>无论 $s$ 取何值，符号扩展填充位均严格落在 $m \ge 4$ 的高位区间</strong>，绝不侵占低 4 位！随后执行按位与 <code>0xF</code>（二进制 <code>0000...0000_1111</code>），将 $m \in \{4, \dots, 31\}$ 全部清零，仅保留 $m \in \{0, 1, 2, 3\}$：</p>
+<p>\[\left(P \gg 4s\right) \mathbin{\&} \text{0xF} = \sum_{m=0}^{3} b_{4s + m} \cdot 2^m = q_s \in \{0, 1, \dots, 15\}\]</p>
+<p>因此，不论底层 <code>int32</code> 是正数还是负数，<code>(P &gt;&gt; (4 * s)) &amp; 0xF</code> 都能在 <strong>2 条单周期整数指令</strong>（<code>SHR</code> + <code>AND</code>）内无损提取目标 4-bit 槽位，且无需任何分支或类型强转成 <code>uint32</code>。</p>
+<p><strong>3. 通用分组索引映射（兼容任意 <code>FPINT</code> 与 <code>GROUP</code>）</strong></p>
+<p>对逻辑权重坐标 $(j, l)$（其中 $0 \le j < N_0,\; 0 \le l < \text{MID}$），由带余除法可得四组张量的精确地址与位移映射：</p>
+<p>\[\begin{aligned}
+\text{weight 词下标与位移：}&\quad p = \left\lfloor \frac{l}{\text{FPINT}} \right\rfloor, \qquad \text{shift}_w = 4 \cdot (l \bmod \text{FPINT}) \\
+\text{scale 分组下标：}&\quad g = \left\lfloor \frac{l}{\text{GROUP}} \right\rfloor \\
+\text{offset 词下标与位移：}&\quad o = \left\lfloor \frac{g}{\text{FPINT}} \right\rfloor = \left\lfloor \frac{l}{\text{GROUP} \cdot \text{FPINT}} \right\rfloor, \qquad \text{shift}_o = 4 \cdot (g \bmod \text{FPINT})
+\end{aligned}\]</p>
+<p>以本题 <code>FPINT = 8, GROUP = 8, MID = 64</code> 代入：$p = \lfloor l / 8 \rfloor = g \in \{0, \dots, 7\}$，$o = \lfloor l / 64 \rfloor = 0$。也就是说，每行的单个 <code>offset[j]</code> 打包了全部 8 组的 4-bit 零点，而每个 <code>weight[j, p]</code> 打包的 8 个权重恰好构成第 $p$ 组。</p>
+</div>
+<p>使用下方交互面板动态验证单字位解包与线性反量化过程：</p>
+<ul>
+<li>拖动 <strong>提取第 k 个 4-bit 槽位</strong> 从 <code>k = 0</code> 扫到 <code>k = 7</code>，观察右移位数按 <code>4k = 0, 4, 8, ..., 28</code> 递增，以及同一 <code>int32</code> 打包字中不同 4-bit 二进制半字节（Nibble）如何被 <code>&amp; 0xF</code> 独立剥离；</li>
+<li>固定槽位后滑动 <strong>分组零点 <code>zero_point</code></strong>（<code>0..15</code>），观察当 <code>q &lt; z</code>、<code>q = z</code>、<code>q &gt; z</code> 时反量化权重 $w = s(q - z)$ 的符号翻转——非对称零点允许 4-bit 无符号数精确表示 $0$ 值并适配偏态权重分布；</li>
+<li>调节 <strong>分组缩放因子 <code>scale</code></strong>（<code>0.05..1.00</code>），观察量化网格步长 $\Delta = s$ 与可表示动态范围 $[-sz,\; s(15 - z)]$ 的线性缩放关系。</li>
+</ul>
+<div data-widget="pz-int4-unpack"></div>
+<h3 id="2-hbm-带宽压缩有效位宽与-roofline-算术强度推导">2. HBM 带宽压缩、有效位宽与 Roofline 算术强度推导</h3>
+<p>量化矩阵乘之所以能在 LLM 推理中带来近线性加速，根本原因在于将片外 HBM 权重搬运量压缩了接近 $4\times$（相对 FP16）或 $8\times$（相对 FP32），同时把反量化开销隐藏在片上寄存器 ALU 的空余算力中。</p>
+<div class="formula-card">
+<div class="box-label">系统性能推导：有效位宽（BPW）、单块 HBM 字节数与 Decode Roofline</div>
+<p><strong>1. 计入元数据后的有效每权重位宽（Bits Per Weight, BPW）</strong></p>
+<p>设权重位宽为 $b_w$、缩放因子位宽为 $b_s$、零点位宽为 $b_z$、分组大小为 $G$，则平均每个逻辑权重消耗的 HBM 存储位数为：</p>
+<p>\[\text{BPW}(G) = b_w + \frac{b_s + b_z}{G}\]</p>
+<ul>
+<li><strong>本题规格</strong>（$b_w = 4, b_s = 32, b_z = 4, G = 8$）：
+\[\text{BPW}(8) = 4 + \frac{32 + 4}{8} = 8.5\text{ bit/weight}\]
+以单个 Program 处理的 $(B_0, B_{\text{MID}}) = (16, 64)$ 权重分块（共 $1024$ 个权重）计，紧凑加载方案的 HBM 实际读取字节数为：
+<ul>
+<li><code>weight</code>：$(16 \times 8) \times 4\text{ B} = 512\text{ B}$</li>
+<li><code>scale</code>：$(16 \times 8) \times 4\text{ B} = 512\text{ B}$</li>
+<li><code>offset</code>：$(16 \times 1) \times 4\text{ B} = 64\text{ B}$</li>
+<li><strong>合计 <code>1,088 B</code></strong>，相比未压缩 FP32 权重块（$16 \times 64 \times 4 = 4,096\text{ B}$）压缩 <strong>$3.76\times$</strong>（纯权重部分压缩 $8\times$）。</li>
+</ul>
+</li>
+<li><strong>生产级大模型 W4A16 规格</strong>（如 GPTQ/AWQ：$b_w = 4, b_s = 16, b_z = 4, G = 128$）：
+\[\text{BPW}(128) = 4 + \frac{16 + 4}{128} = 4.15625\text{ bit/weight}\]
+相对 FP16（$16\text{ bit}$）实现 <strong>$3.85\times$</strong> 实测显存容量与带宽压缩（相对 FP32 达 $7.70\times$），元数据摊销不足 $4\%$。</li>
+</ul>
+<p><strong>2. 为什么必须算子融合（Unfused vs Fused Decode Roofline）</strong></p>
+<p>考察自回归解码阶段的窄激活矩阵乘 $Z_{(N_0 \times N_1)} = \widehat{W}_{(N_0 \times K)} Y_{(K \times N_1)}$，其中 $N_1$ 为批处理 Token 数（通常 $N_1 \in [1, 16]$），满足 $N_1 \ll N_0, K$。总浮点运算量为 $2 N_0 K N_1$ FLOPs，权重搬运远主导激活与输出搬运：</p>
+<ul>
+<li><strong>FP16 标准 GEMM</strong>（权重读取 $2 N_0 K\text{ B}$）：
+\[\text{AI}_{\text{FP16}} \approx \frac{2 N_0 K N_1}{2 N_0 K} = N_1 \text{ FLOP/B}\]</li>
+<li><strong>片上融合 W4A16 核函数</strong>（权重 + 元数据读取 $\approx 0.52 N_0 K\text{ B}$）：
+\[\text{AI}_{\text{fused}} \approx \frac{2 N_0 K N_1}{0.52 N_0 K} \approx 3.85\, N_1 \text{ FLOP/B}\]</li>
+<li><strong>非融合 PyTorch 写法</strong>（先读 $0.52 N_0 K\text{ B}$ 反量化并<strong>写回</strong> $2 N_0 K\text{ B}$ FP16 权重到 HBM，再由 GEMM <strong>重读</strong> $2 N_0 K\text{ B}$）：
+\[\text{AI}_{\text{unfused}} \approx \frac{2 N_0 K N_1}{(0.52 + 2 + 2) N_0 K} \approx 0.44\, N_1 \text{ FLOP/B}\]</li>
+</ul>
+<p>在 Roofline 的 Memory-Bound 区间（实测吞吐 $\text{Perf} = \text{AI} \times \text{BW}_{\text{HBM}}$），融合内核相比 FP16 提速 <strong>$3.85\times$</strong>，而拆分成两步的非融合实现反而比纯 FP16 <strong>慢了 $2.26\times$</strong>！这正是必须在单核函数内用寄存器完成解包与 <code>tl.dot</code> 融合的硬件第一性原理。</p>
+</div>
+<h3 id="3-两种-triton-加载架构的工程权衡">3. 两种 Triton 加载架构的工程权衡</h3>
+<p>在 Triton 中将打包权重送入 <code>tl.dot(w, act)</code>，存在两种等价但硬件效率截然不同的指针构造策略：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left">策略 A：紧凑加载 + 寄存器位解包 + <code>tl.reshape</code>（推荐）</th>
+<th style="text-align:left">策略 B：展开坐标直接寻址（Duplicate Gather）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong><code>weight</code> 加载形态</strong></td>
+<td style="text-align:left"><code>(B0, B_MID // FPINT)</code> = <code>(16, 8)</code>（128 个 <code>int32</code>）</td>
+<td style="text-align:left"><code>(B0, B_MID)</code> = <code>(16, 64)</code>，按 <code>offs_l // FPINT</code> 重复指向同一地址</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>scale</code> / <code>offset</code> 加载形态</strong></td>
+<td style="text-align:left"><code>(16, 8)</code> 与 <code>(16, 1)</code>，零冗余地址请求</td>
+<td style="text-align:left">均为 <code>(16, 64)</code>，每元素被重复请求 8 次 / 64 次</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>硬件访存与指令压力</strong></td>
+<td style="text-align:left">发射最少合并访存事务，指针寄存器占用压低 $8\times$；解包广播全在片上寄存器完成</td>
+<td style="text-align:left">生成 $8\times$ 指针矩阵并依赖 L1 Cache 合并重复读，消耗大量地址寄存器与 <code>LDG</code> 发射槽</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>triton-viz</code> 审计表现</strong></td>
+<td style="text-align:left">每个打包字严格读取 1 次，清晰呈现 4-bit 带宽压缩</td>
+<td style="text-align:left">同一打包字被高亮读取 8 次（<code>offset</code> 被读 64 次）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>B_MID</code> 尺寸要求</strong></td>
+<td style="text-align:left">要求 <code>B_MID</code> 为 <code>GROUP * FPINT</code>（即 <code>64</code>）的 2 的幂次倍数</td>
+<td style="text-align:left">支持任意 2 的幂次 <code>B_MID</code>（包括 <code>16</code> 或 <code>32</code>）</td>
+</tr>
+</tbody>
+</table></div>
+<p>策略 A 兼顾真正的 HBM 事务压缩与低寄存器压力，也是生产级 Triton 量化内核的标准写法；下文主参考题解采用策略 A，并同时附上策略 B 的小分块适配方案。</p>
+<h2 id="完整参考题解与逐行剖析">完整参考题解与逐行剖析</h2>
+<details><summary>展开完整参考题解与逐行剖析</summary>
+<h3 id="参考实现策略-a紧凑加载-片上寄存器解包-tlreshape">参考实现（策略 A：紧凑加载 + 片上寄存器解包 + <code>tl.reshape</code>）</h3>
+<pre><code class="hljs language-python"><span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">quant_dot_kernel</span>(<span class="hljs-params">scale_ptr, offset_ptr, weight_ptr, activation_ptr,
+                     z_ptr, N0, N1, MID, B0: tl.constexpr, B1: tl.constexpr, B_MID: tl.constexpr</span>):
+    pid_0 = tl.program_id(<span class="hljs-number">0</span>)
+    pid_1 = tl.program_id(<span class="hljs-number">1</span>)
+
+    <span class="hljs-comment"># 编译期常量：每 int32 打包 8 个 4-bit 值，每 8 个权重共享 1 组 (scale, offset)</span>
+    FPINT = <span class="hljs-number">8</span>
+    GROUP = <span class="hljs-number">8</span>
+    G_PER_BLK = B_MID // GROUP                <span class="hljs-comment"># 每内积块含多少个分组: 64 // 8 = 8</span>
+    W_PER_BLK = B_MID // FPINT                <span class="hljs-comment"># 每内积块含多少个打包 weight int32: 64 // 8 = 8</span>
+    OFF_PER_BLK = B_MID // (GROUP * FPINT)    <span class="hljs-comment"># 每内积块含多少个打包 offset int32: 64 // 64 = 1</span>
+
+    <span class="hljs-comment"># 输出块 (B0, B1) 对应的全局行列索引与边界掩码</span>
+    offs_0 = pid_0 * B0 + tl.arange(<span class="hljs-number">0</span>, B0)    <span class="hljs-comment"># (B0,)  输出/权重行索引 j ∈ [0, N0)</span>
+    offs_1 = pid_1 * B1 + tl.arange(<span class="hljs-number">0</span>, B1)    <span class="hljs-comment"># (B1,)  输出/激活列索引 k ∈ [0, N1)</span>
+    mask_0 = offs_0 &lt; N0
+    mask_1 = offs_1 &lt; N1
+
+    <span class="hljs-comment"># 4-bit 槽位右移表: [0, 4, 8, 12, 16, 20, 24, 28]</span>
+    shifts = tl.arange(<span class="hljs-number">0</span>, FPINT) * <span class="hljs-number">4</span>          <span class="hljs-comment"># (8,)</span>
+
+    <span class="hljs-comment"># 在片上寄存器初始化 FP32 输出累加块</span>
+    acc = tl.zeros((B0, B1), dtype=tl.float32)
+
+    <span class="hljs-comment"># 沿内积归约维 MID 以步长 B_MID 滑窗累加</span>
+    <span class="hljs-keyword">for</span> l_start <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, MID, B_MID):
+        <span class="hljs-comment"># 1. 紧凑加载分组缩放因子 scale: (B0, G_PER_BLK) = (16, 8)</span>
+        offs_g = (l_start // GROUP) + tl.arange(<span class="hljs-number">0</span>, G_PER_BLK)
+        scale_ptrs = scale_ptr + offs_0[:, <span class="hljs-literal">None</span>] * (MID // GROUP) + offs_g[<span class="hljs-literal">None</span>, :]
+        scale_mask = mask_0[:, <span class="hljs-literal">None</span>] &amp; (offs_g[<span class="hljs-literal">None</span>, :] &lt; (MID // GROUP))
+        scale = tl.load(scale_ptrs, mask=scale_mask, other=<span class="hljs-number">0.0</span>)
+
+        <span class="hljs-comment"># 2. 紧凑加载并解包分组零点 offset: (B0, OFF_PER_BLK) -&gt; (B0, G_PER_BLK) = (16, 8)</span>
+        offs_off = (l_start // (GROUP * FPINT)) + tl.arange(<span class="hljs-number">0</span>, OFF_PER_BLK)
+        offset_ptrs = offset_ptr + offs_0[:, <span class="hljs-literal">None</span>] * (MID // (GROUP * FPINT)) + offs_off[<span class="hljs-literal">None</span>, :]
+        offset_mask = mask_0[:, <span class="hljs-literal">None</span>] &amp; (offs_off[<span class="hljs-literal">None</span>, :] &lt; (MID // (GROUP * FPINT)))
+        offset_packed = tl.load(offset_ptrs, mask=offset_mask, other=<span class="hljs-number">0</span>)
+        offset_q = (offset_packed[:, :, <span class="hljs-literal">None</span>] &gt;&gt; shifts[<span class="hljs-literal">None</span>, <span class="hljs-literal">None</span>, :]) &amp; <span class="hljs-number">0xF</span>
+        offset = tl.reshape(offset_q, (B0, G_PER_BLK))
+
+        <span class="hljs-comment"># 3. 紧凑加载并解包 4-bit 权重 weight: (B0, W_PER_BLK) -&gt; (B0, W_PER_BLK, FPINT)</span>
+        offs_w = (l_start // FPINT) + tl.arange(<span class="hljs-number">0</span>, W_PER_BLK)
+        weight_ptrs = weight_ptr + offs_0[:, <span class="hljs-literal">None</span>] * (MID // FPINT) + offs_w[<span class="hljs-literal">None</span>, :]
+        weight_mask = mask_0[:, <span class="hljs-literal">None</span>] &amp; (offs_w[<span class="hljs-literal">None</span>, :] &lt; (MID // FPINT))
+        weight_packed = tl.load(weight_ptrs, mask=weight_mask, other=<span class="hljs-number">0</span>)
+        weight_q = (weight_packed[:, :, <span class="hljs-literal">None</span>] &gt;&gt; shifts[<span class="hljs-literal">None</span>, <span class="hljs-literal">None</span>, :]) &amp; <span class="hljs-number">0xF</span>
+
+        <span class="hljs-comment"># 4. 片上寄存器按分组反量化（先对齐至 (B0, G_PER_BLK, GROUP) 以兼容 GROUP != FPINT）</span>
+        weight_q = tl.reshape(weight_q, (B0, G_PER_BLK, GROUP))
+        w = scale[:, :, <span class="hljs-literal">None</span>] * (weight_q - offset[:, :, <span class="hljs-literal">None</span>]).to(tl.float32)
+        w = tl.reshape(w, (B0, B_MID))        <span class="hljs-comment"># (B0, B_MID) = (16, 64)</span>
+
+        <span class="hljs-comment"># 5. 加载浮点激活矩阵分块 activation: (B_MID, B1) = (64, 16)</span>
+        offs_l = l_start + tl.arange(<span class="hljs-number">0</span>, B_MID)
+        act_ptrs = activation_ptr + offs_l[:, <span class="hljs-literal">None</span>] * N1 + offs_1[<span class="hljs-literal">None</span>, :]
+        act_mask = (offs_l[:, <span class="hljs-literal">None</span>] &lt; MID) &amp; mask_1[<span class="hljs-literal">None</span>, :]
+        act = tl.load(act_ptrs, mask=act_mask, other=<span class="hljs-number">0.0</span>)
+
+        <span class="hljs-comment"># 6. 分块矩阵乘累加: (16, 64) @ (64, 16) -&gt; (16, 16)</span>
+        <span class="hljs-comment"># 注：在支持 TF32 的物理 GPU 上，可传 input_precision=&quot;ieee&quot;（Triton 3.x）确保严格 FP32 精度</span>
+        acc += tl.dot(w, act)
+
+    <span class="hljs-comment"># 7. 将累加结果写回全局显存 z: (B0, B1) = (16, 16)</span>
+    z_ptrs = z_ptr + offs_0[:, <span class="hljs-literal">None</span>] * N1 + offs_1[<span class="hljs-literal">None</span>, :]
+    z_mask = mask_0[:, <span class="hljs-literal">None</span>] &amp; mask_1[<span class="hljs-literal">None</span>, :]
+    tl.store(z_ptrs, acc, mask=z_mask)
+</code></pre>
+<blockquote>
+<p><strong>关于小 <code>B_MID</code> 场景的策略 B 备选写法</strong>：若测试或业务要求 <code>B_MID &lt; GROUP * FPINT</code>（例如 <code>B_MID = 16</code> 或 <code>32</code>，此时 <code>B_MID // 64 = 0</code> 无法构造 <code>tl.arange(0, OFF_PER_BLK)</code>），可改用展开坐标 <code>offs_l = l_start + tl.arange(0, B_MID)</code> 直接索引：</p>
+<pre><code class="hljs language-python">offs_g = offs_l // GROUP
+scale = tl.load(scale_ptr + offs_0[:, <span class="hljs-literal">None</span>] * (MID // GROUP) + offs_g[<span class="hljs-literal">None</span>, :],
+                mask=mask_0[:, <span class="hljs-literal">None</span>] &amp; (offs_l[<span class="hljs-literal">None</span>, :] &lt; MID), other=<span class="hljs-number">0.0</span>)
+offs_off = offs_g // FPINT
+off_shift = (offs_g % FPINT) * <span class="hljs-number">4</span>
+offset = (tl.load(offset_ptr + offs_0[:, <span class="hljs-literal">None</span>] * (MID // (GROUP * FPINT)) + offs_off[<span class="hljs-literal">None</span>, :],
+                  mask=mask_0[:, <span class="hljs-literal">None</span>] &amp; (offs_l[<span class="hljs-literal">None</span>, :] &lt; MID), other=<span class="hljs-number">0</span>) &gt;&gt; off_shift[<span class="hljs-literal">None</span>, :]) &amp; <span class="hljs-number">0xF</span>
+offs_w = offs_l // FPINT
+w_shift = (offs_l % FPINT) * <span class="hljs-number">4</span>
+weight_q = (tl.load(weight_ptr + offs_0[:, <span class="hljs-literal">None</span>] * (MID // FPINT) + offs_w[<span class="hljs-literal">None</span>, :],
+                    mask=mask_0[:, <span class="hljs-literal">None</span>] &amp; (offs_l[<span class="hljs-literal">None</span>, :] &lt; MID), other=<span class="hljs-number">0</span>) &gt;&gt; w_shift[<span class="hljs-literal">None</span>, :]) &amp; <span class="hljs-number">0xF</span>
+w = scale * (weight_q - offset).to(tl.float32)
+</code></pre>
+<p>该写法省去了 <code>tl.reshape</code> 且对任意 2 的幂次 <code>B_MID</code> 均合法，但会产生 $8\times$–$64\times$ 的冗余指针加载请求；当 <code>B_MID &gt;= GROUP * FPINT</code> 时，应优先使用主解（策略 A）。</p>
+</blockquote>
+<h3 id="逐行张量形态triton-ir-静态类型与硬件执行剖析">逐行张量形态、Triton IR 静态类型与硬件执行剖析</h3>
+<p>以评测默认参数 <code>N0 = 32, N1 = 32, MID = 64, B0 = 16, B1 = 16, B_MID = 64, grid = (2, 2, 1)</code> 为例，单个 Program 实例的完整执行轨迹如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">语句</th>
+<th style="text-align:left">张量形态</th>
+<th style="text-align:left">Triton IR 静态类型</th>
+<th style="text-align:left">硬件 / 解释器底层行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>offs_0 = pid_0 * B0 + tl.arange(0, B0)</code></td>
+<td style="text-align:left"><code>(16,)</code></td>
+<td style="text-align:left"><code>tensor&lt;16xi32&gt;</code></td>
+<td style="text-align:left"><code>pid_0 = 0</code> 取行 <code>0..15</code>，<code>pid_0 = 1</code> 取行 <code>16..31</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>offs_1 = pid_1 * B1 + tl.arange(0, B1)</code></td>
+<td style="text-align:left"><code>(16,)</code></td>
+<td style="text-align:left"><code>tensor&lt;16xi32&gt;</code></td>
+<td style="text-align:left"><code>pid_1 = 0</code> 取列 <code>0..15</code>，<code>pid_1 = 1</code> 取列 <code>16..31</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>shifts = tl.arange(0, FPINT) * 4</code></td>
+<td style="text-align:left"><code>(8,)</code></td>
+<td style="text-align:left"><code>tensor&lt;8xi32&gt;</code></td>
+<td style="text-align:left">编译期常量寄存器向量 <code>[0, 4, 8, 12, 16, 20, 24, 28]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>scale = tl.load(scale_ptrs, ...)</code></td>
+<td style="text-align:left"><code>(16, 8)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x8xf32&gt;</code></td>
+<td style="text-align:left">合并读取 128 个 FP32（512 B），越界填 <code>0.0</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>offset_packed = tl.load(offset_ptrs, ...)</code></td>
+<td style="text-align:left"><code>(16, 1)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x1xi32&gt;</code></td>
+<td style="text-align:left">仅读取 16 个 <code>int32</code>（64 B）；每行 1 个字覆盖全部 8 组零点</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>(offset_packed[:, :, None] &gt;&gt; shifts[None, None, :]) &amp; 0xF</code></td>
+<td style="text-align:left"><code>(16, 1, 8)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x1x8xi32&gt;</code></td>
+<td style="text-align:left">寄存器内算术右移 + <code>0xF</code> 掩码，解出全部 128 个 4-bit 零点</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>offset = tl.reshape(offset_q, (B0, G_PER_BLK))</code></td>
+<td style="text-align:left"><code>(16, 8)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x8xi32&gt;</code></td>
+<td style="text-align:left">按行主序压平，与 <code>scale</code> 的 <code>(16, 8)</code> 形态严格对齐</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>weight_packed = tl.load(weight_ptrs, ...)</code></td>
+<td style="text-align:left"><code>(16, 8)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x8xi32&gt;</code></td>
+<td style="text-align:left">合并读取 128 个打包 <code>int32</code>（512 B），替代 4,096 B 浮点读</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>weight_q = (weight_packed[:, :, None] &gt;&gt; ...) &amp; 0xF</code></td>
+<td style="text-align:left"><code>(16, 8, 8)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x8x8xi32&gt;</code></td>
+<td style="text-align:left">寄存器内并行展开为 1,024 个 4-bit 整数权重</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>w = scale[:, :, None] * (weight_q - offset[:, :, None]).to(tl.float32)</code></td>
+<td style="text-align:left"><code>(16, 8, 8)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x8x8xf32&gt;</code></td>
+<td style="text-align:left"><code>scale</code> 与 <code>offset</code> 沿第 2 轴广播至组内 8 个权重并转 FP32 乘法</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>w = tl.reshape(w, (B0, B_MID))</code></td>
+<td style="text-align:left"><code>(16, 64)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x64xf32&gt;</code></td>
+<td style="text-align:left">保持行主序逻辑排列，生成 <code>tl.dot</code> 左操作数块（严禁 <code>can_reorder=True</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>act = tl.load(act_ptrs, ...)</code></td>
+<td style="text-align:left"><code>(64, 16)</code></td>
+<td style="text-align:left"><code>tensor&lt;64x16xf32&gt;</code></td>
+<td style="text-align:left">合并读取激活分块（4,096 B），行步长为 <code>N1 = 32</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>acc += tl.dot(w, act)</code></td>
+<td style="text-align:left"><code>(16, 16)</code></td>
+<td style="text-align:left"><code>tensor&lt;16x16xf32&gt;</code></td>
+<td style="text-align:left">块级矩阵乘累加（2,048 次 FMA，即 32,768 FLOPs）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>tl.store(z_ptrs, acc, mask=z_mask)</code></td>
+<td style="text-align:left">无返回值</td>
+<td style="text-align:left"><code>void</code></td>
+<td style="text-align:left">将 <code>(16, 16)</code> 结果块按行步长 <code>N1 = 32</code> 一次性写回 HBM</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="单元素对齐验证追踪逻辑坐标-j-0-l-11">单元素对齐验证：追踪逻辑坐标 $(j = 0, l = 11)$</h3>
+<p>验证主解中 <code>tl.reshape</code> 与 <code>quant_dot_spec</code> 逐比特等价：</p>
+<ol>
+<li><strong>在 <code>quant_dot_spec</code> 中</strong>：
+<ul>
+<li><code>l = 11 = 1 * 8 + 3</code> → 取自 <code>weight[0, 1]</code> 的第 <code>3</code> 个槽位（右移 <code>3 * 4 = 12</code> 位后 <code>&amp; 0xF</code>）；</li>
+<li>分组号 <code>g = 11 // 8 = 1</code> → 缩放因子为 <code>scale[0, 1]</code>，零点取自 <code>offset[0]</code> 的第 <code>1</code> 个槽位（右移 <code>1 * 4 = 4</code> 位后 <code>&amp; 0xF</code>）。</li>
+</ul>
+</li>
+<li><strong>在 <code>quant_dot_kernel</code> 中</strong>：
+<ul>
+<li><code>weight_q[0, 1, 3]</code> 对应 <code>(weight_packed[0, 1] &gt;&gt; shifts[3]) &amp; 0xF</code>，即 <code>(weight[0, 1] &gt;&gt; 12) &amp; 0xF</code>；</li>
+<li><code>scale[:, :, None]</code> 在 <code>[0, 1, 3]</code> 广播得到 <code>scale[0, 1]</code>；</li>
+<li><code>offset_q[0, 0, 1]</code> 对应 <code>(offset[0] &gt;&gt; shifts[1]) &amp; 0xF</code>，经 <code>reshape(16, 8)</code> 成为 <code>offset[0, 1]</code>，再经 <code>offset[:, :, None]</code> 在 <code>[0, 1, 3]</code> 广播得到相同零点；</li>
+<li>经 <code>tl.reshape(w, (16, 64))</code> 按 C 顺序展平：<code>(0, 1, 3)</code> 映射至 <code>(0, 1 * 8 + 3) = (0, 11)</code>，随即在 <code>tl.dot(w, act)</code> 中与 <code>act[11, k]</code> 相乘。三者坐标精确重合。</li>
+</ul>
+</li>
+</ol>
+</details>
+<h2 id="常见错误与工程陷阱">常见错误与工程陷阱</h2>
+<p>实现分组 4-bit 量化矩阵乘时，以下 7 类底层错误几乎覆盖了所有数值漂移、编译失败与越界问题：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">陷阱类别</th>
+<th style="text-align:left">典型错误写法</th>
+<th style="text-align:left">底层根因与报错表现</th>
+<th style="text-align:left">正确修复方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>压缩维步长未除以打包系数（Stride / Out-of-Bounds 错误）</strong></td>
+<td style="text-align:left">写成 <code>weight_ptr + offs_0[:, None] * MID + offs_w[None, :]</code> 或 <code>scale_ptr + offs_0[:, None] * MID + ...</code></td>
+<td style="text-align:left"><code>weight</code> 与 <code>scale</code> 每行实际仅存 <code>MID // 8 = 8</code> 个元素，乘以 <code>MID = 64</code> 会使第 1 行直接跳出整个张量内存范围，<code>triton-viz</code> 立即报 <code>Invalid Access</code></td>
+<td style="text-align:left">严格按各张量压缩后的列数计算行步长：<code>weight</code> 乘 <code>MID // FPINT</code>，<code>scale</code> 乘 <code>MID // GROUP</code>，<code>offset</code> 乘 <code>MID // (GROUP * FPINT)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>漏写 <code>&amp; 0xF</code> 或误用 <code>% 16</code> 解包有符号负数</strong></td>
+<td style="text-align:left">仅写 <code>weight_packed &gt;&gt; shifts</code>，或写成 <code>(weight_packed &gt;&gt; shifts) % 16</code></td>
+<td style="text-align:left"><code>test()</code> 用 <code>randint(-100000, 100000)</code> 生成有符号 <code>int32</code>：漏写 <code>&amp; 0xF</code> 会保留高位与其他槽位以及算术右移引入的符号位 <code>1</code>；在 C/Triton 中负整数 <code>% 16</code> 采用向零截断，结果落在 <code>[-15, 0]</code> 而非 <code>[0, 15]</code>，彻底破坏数值</td>
+<td style="text-align:left">必须使用按位与掩码 <code>(x &gt;&gt; shifts) &amp; 0xF</code>（等价于 <code>&amp; 15</code>），单周期硬件执行且对正负补码均严格正确</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>误用 <code>tl.reshape(..., can_reorder=True)</code> 或广播维颠倒</strong></td>
+<td style="text-align:left">写成 <code>tl.reshape(w, (B0, B_MID), can_reorder=True)</code>，或把 <code>scale[:, None, :]</code> 当作分组广播</td>
+<td style="text-align:left"><code>can_reorder=True</code> 允许编译器为省寄存器重排而打乱元素逻辑次序，导致解包权重列号 $l$ 与 <code>activation</code> 行号失配；<code>scale[:, None, :]</code> 会把第 $g$ 组缩放因子错乘到每个组的第 $g$ 个位置而非整组</td>
+<td style="text-align:left">保持默认 <code>can_reorder=False</code> 以维护行主序语义；广播必须把长度为 <code>1</code> 的维度放在组内元素维（第 2 轴）：<code>scale[:, :, None]</code> 与 <code>offset[:, :, None]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>矩阵轴命名反转（<code>N0</code>/<code>N1</code> 与 P3–P6 混淆）</strong></td>
+<td style="text-align:left">输出写回写成 <code>z_ptr + offs_0[:, None] * N0 + offs_1[None, :]</code> 或把 <code>pid_0</code> 当作列维</td>
+<td style="text-align:left">本题 <code>N0 = N1 = 32</code> 为方阵，行步长错写 <code>N0</code> 在默认测试中会被<strong>静默掩盖</strong>，一旦改为非方阵（如 <code>N0 = 32, N1 = 64</code>）立即越界或写错行</td>
+<td style="text-align:left">永远按目标张量形状 <code>(N0, N1)</code> 取内层列数 <code>N1</code> 作行步长：<code>offs_0[:, None] * N1 + offs_1[None, :]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>在 <code>@triton.jit</code> 函数体内写 <code>x: tl.constexpr = 8</code></strong></td>
+<td style="text-align:left">函数体局部赋值写 <code>FPINT: tl.constexpr = 8</code></td>
+<td style="text-align:left"><code>tl.constexpr</code> 仅用于核函数参数签名；部分 Triton 版本 AST 解析器不支持函数体内的类型注解赋值（<code>AnnAssign</code>），直接报编译错误</td>
+<td style="text-align:left">核函数体内直接写普通整数赋值 <code>FPINT = 8</code>、<code>GROUP = 8</code>（或直接引用全局常量），由编译器在编译期自动常量折叠</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>物理 GPU 上 <code>tl.dot</code> 的 TF32 截断精度漂移</strong></td>
+<td style="text-align:left">在 Ampere/Hopper 显卡上运行 FP32 <code>tl.dot(w, act)</code> 未显式指定精度</td>
+<td style="text-align:left">NVIDIA Ampere+ 上 <code>tl.dot(fp32, fp32)</code> 默认启用 TF32（尾数从 23-bit 截断为 10-bit），内积累加误差可能逼近甚至略超 <code>rtol=1e-3, atol=1e-3</code>（CPU 解释器 <code>TRITON_INTERPRET=1</code> 走精确 FP32 不会暴露）</td>
+<td style="text-align:left">若在物理 GPU 上验证严格 FP32 规范，传入 <code>tl.dot(w, act, input_precision=&quot;ieee&quot;)</code>（Triton 3.x）或 <code>allow_tf32=False</code>（Triton 2.x）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>同步屏障与并发竞态辨析（对比 CUDA）</strong></td>
+<td style="text-align:left">疑惑是否需要手动 <code>syncthreads()</code>，或误把多个 Program 映射到同一输出块</td>
+<td style="text-align:left">与 <a href="../gpu-p14-matmul/">GPU Puzzle 14</a> 不同，Triton 编译器会自动完成片上 Shared Memory 暂存、Warp 间同步屏障（相当于自动插入 <code>syncthreads</code>）与 Tensor Core 调度；但若忘记用 <code>pid_0</code>/<code>pid_1</code> 切分输出矩阵，或将来扩展 Split-K 并行沿 <code>MID</code> 切分却未用 <code>tl.atomic_add</code>，就会立即产生<strong>写-写数据竞态</strong></td>
+<td style="text-align:left">确保 <code>(pid_0, pid_1)</code> 将输出矩阵 <code>z</code> 划分为互不相交的 <code>(B0, B1)</code> 块；仅当多 Program 累加同一输出块（Split-K）时才需原子加归约</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="工程自测题">工程自测题</h2>
+<p>完成本节后，独立推演以下 4 道高频工程问题，再展开解析核对：</p>
+<details><summary>Q1：test() 用 torch.randint(-100000, 100000, ...) 给 weight 和 offset 填入大量负 int32，为什么 (x >> (4 * s)) & 0xF 仍然能精确还原 0..15 的无符号 4-bit 槽位，而把 & 0xF 换成 % 16 却会算错？</summary>
+<ol>
+<li><strong>算术右移 + <code>&amp; 0xF</code> 的比特级不变性</strong>：对负 <code>int32</code>，最高位符号位 $b_{31} = 1$。算术右移 <code>4 * s</code> 位（$s \in \{0,\dots,7\}$，故位移至多为 $28$）会在高位 <code>31 .. 32 - 4s</code> 补入 <code>1</code>，但该补位区间最低只到第 <code>4</code> 位（当 $s = 7$ 时，$32 - 28 = 4$），绝不会覆盖低 4 位（位 <code>0..3</code>）。随后的 <code>&amp; 0xF</code>（二进制 <code>0b1111</code>）将位 <code>4..31</code> 全部清零，因此留下的低 4 位严格等于原数位 <code>4s .. 4s+3</code> 所表示的无符号整数 $\{0, \dots, 15\}$。</li>
+<li><strong>为什么 <code>% 16</code> 会出错</strong>：Python 与 PyTorch 的取模采用向下取整（Floor Division），<code>(-1) % 16 == 15</code>；而 Triton（遵循 C/LLVM 整数语义）的 <code>%</code> 采用向零截断（Truncated Division），<code>(-1) % 16 == -1</code>！一旦 <code>x</code> 为负，<code>(x &gt;&gt; 28) = -1</code>，<code>(-1) % 16</code> 产出 <code>-1</code> 而不是 <code>15</code>，导致所有最高槽位（以及右移后仍为负的其余槽位）反量化完全错误。因此位提取必须使用 <code>&amp; 0xF</code>。</li>
+</ol>
+</details>
+<details><summary>Q2：本题恰好满足 FPINT = GROUP = 8。如果升级到真实大模型常见的 GPTQ / AWQ 布局（GROUP = 128, FPINT = 8, MID = 4096, B_MID = 128），weight、scale、offset 三个张量的形态、行步长以及核函数中的 reshape 链条分别变成什么？</summary>
+<p>按通用公式代入 <code>N0 = 4096, MID = 4096, FPINT = 8, GROUP = 128, B_MID = 128</code>：</p>
+<ol>
+<li><strong>张量形态与行步长</strong>：
+<ul>
+<li><code>weight</code>：<code>(N0, MID // 8) = (4096, 512)</code>，行步长 <code>512</code>；每块加载 <code>(B0, 128 // 8) = (B0, 16)</code> 个 <code>int32</code>。</li>
+<li><code>scale</code>：<code>(N0, MID // 128) = (4096, 32)</code>，行步长 <code>32</code>；每块加载 <code>(B0, 128 // 128) = (B0, 1)</code> 个 FP16/FP32。</li>
+<li><code>offset</code>：<code>(N0, MID // (128 * 8)) = (4096, 4)</code>，行步长 <code>4</code>（每个 <code>int32</code> 覆盖 $8 \times 128 = 1024$ 个权重）。</li>
+</ul>
+</li>
+<li><strong><code>reshape</code> 与加载适配要点</strong>：
+<ul>
+<li><code>weight_q</code> 解包后形态为 <code>(B0, 16, 8)</code>，总元素 <code>B0 * 128</code>。经 <code>tl.reshape(weight_q, (B0, 1, 128))</code> 重排为 <code>(B0, G_PER_BLK, GROUP)</code> 后，即可直接与 <code>scale[:, :, None]</code>（<code>(B0, 1, 1)</code>）和对应的单组 <code>offset</code>（<code>(B0, 1, 1)</code>）广播反量化，再 <code>tl.reshape(..., (B0, 128))</code> 送入 <code>tl.dot</code>。</li>
+<li>注意此时 <code>B_MID = 128 &lt; GROUP * FPINT = 1024</code>，单块只用到 <code>offset</code> 中 1 个 <code>int32</code> 里的<strong>某 1 个 4-bit 槽位</strong>，因此在 <code>offset</code> 端应改用标量偏移 <code>off_word = l_start // 1024</code> 与单槽位移 <code>off_shift = ((l_start // 128) % 8) * 4</code> 提取单个 <code>(B0, 1)</code> 零点，无需一次性展开整个 <code>offset</code> 字。</li>
+</ul>
+</li>
+</ol>
+</details>
+<details><summary>Q3：为什么上游测试配置将 Puzzle 11 的 B_MID = 16 提高到了 Puzzle 12 的 B_MID = 64？如果强行把 B_MID 改回 16，主参考题解的哪一行会失败？</summary>
+<ol>
+<li><strong>设为 <code>B_MID = 64</code> 的原因</strong>：每个 <code>offset</code> 的 <code>int32</code> 打包了 <code>FPINT = 8</code> 个分组零点，每个分组涵盖 <code>GROUP = 8</code> 个权重，因此<strong>单个 <code>offset</code> 机器字的最小完整覆盖跨度是 <code>GROUP * FPINT = 64</code> 个内积元素</strong>。令 <code>B_MID = 64</code> 可以让每轮循环恰好完整消费每行 1 个 <code>offset</code> <code>int32</code>、8 个 <code>scale</code> 与 8 个 <code>weight</code> <code>int32</code>，没有任何跨块拆字开销。</li>
+<li><strong>改回 <code>B_MID = 16</code> 的失败点</strong>：主解中 <code>OFF_PER_BLK = B_MID // (GROUP * FPINT) = 16 // 64 = 0</code>，随后 <code>tl.arange(0, 0)</code> 会立即触发编译/运行时错误（Triton 要求 <code>tl.arange</code> 长度为正的 2 的幂次）。此时需按上文策略 B（或对 <code>offset</code> 单独改用 <code>((l_start // GROUP + tl.arange(0, G_PER_BLK)) % FPINT) * 4</code> 按槽位提取）来适配小 <code>B_MID</code>。</li>
+</ol>
+</details>
+<details><summary>Q4：在 7B 模型单批自回归解码（batch = 1，激活几乎为向量）场景下，把全连接层从 FP16 改为 W4A16（GROUP = 128, FP16 scale, INT4 zero_point）并在 Triton 单核内融合反量化，相比非融合实现（先反量化到 HBM 再调 cuBLAS）理论上能快多少倍？</summary>
+<p>单批解码处于极端 Memory-Bound 区间，端到端延迟几乎正比于权重相关的 HBM 读写总字节数：</p>
+<ol>
+<li><strong>融合 W4A16 内核</strong>：每个权重从 HBM 读取的等效位宽为 $4 + (16 + 4)/128 = 4.15625\text{ bit} \approx 0.5195\text{ B}$，反量化在寄存器完成、零中间写回。</li>
+<li><strong>非融合实现</strong>（先读打包权重和参数到片上解包，写回 FP16 权重 <code>2 B/weight</code> 到 HBM，再由 cuBLAS 读出 <code>2 B/weight</code>）：总 HBM 流量为 $0.5195 + 2 + 2 = 4.5195\text{ B/weight}$。</li>
+<li><strong>理论带宽加速比</strong>：
+<ul>
+<li>融合 W4A16 相对非融合 W4A16：$4.5195 / 0.5195 \approx \mathbf{8.7\times}$；</li>
+<li>融合 W4A16 相对原生 FP16：$2.0 / 0.5195 \approx \mathbf{3.85\times}$。</li>
+</ul>
+</li>
+</ol>
+<p>这也解释了为什么量化算法必须与底层融合核函数配套落地——脱离融合内核，低比特存储只能省静态显存容量，无法兑现推理吞吐收益。</p>
+</details>
+<div class="takeaway">
+<div class="box-label">核心收束与双轨回顾</div>
+<p>Triton Puzzle 12 为整套 26 题画上了现代 AI 系统工程的收官句号：<strong>通过紧凑加载打包 <code>int32</code>（<code>weight</code>、<code>offset</code>）与分组 <code>scale</code>，利用两指令单周期算术右移掩码 <code>(x &gt;&gt; shifts) &amp; 0xF</code> 在片上寄存器完成无损 4-bit 解包与分组反量化，经保序 <code>tl.reshape</code> 直接喂给 <code>tl.dot</code>，彻底消除反量化权重落盘 HBM 的带宽开销</strong>。</p>
+<ul>
+<li><strong>回看标准分块矩阵乘</strong>：<a href="../triton-p11-matmul/">Triton Puzzle 11：Matrix Multiplication</a> —— 对照无量化 3D 批处理 <code>tl.dot</code> 分块循环结构；</li>
+<li><strong>回看另一大融合里程碑</strong>：<a href="../triton-p09-flashattn/">Triton Puzzle 9：Simple FlashAttention</a> —— 对比“免物化中间注意力矩阵”与“免物化反量化权重矩阵”两大算子融合范式；</li>
+<li><strong>双轨对照底层硬件</strong>：<a href="../gpu-p14-matmul/">GPU Puzzle 14：Matrix Multiply</a> —— 回到 CUDA 线程级视角，重温显式 Shared Memory 滑窗与双 <code>syncthreads()</code> 屏障如何被 Triton 编译器封装到一条 <code>tl.dot</code> 之后；</li>
+<li><strong>返回总览地图</strong>：<a href="../">GPU × Triton Puzzles 交互精学指南总览</a> —— 检索全部 26 题双轨索引与能力进阶路线。</li>
+</ul>
+</div>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../triton-p11-matmul/"><span class="pager-dir">← 上一章 (Triton P11)</span><span class="pager-title">Triton P11：MatMul</span></a>
+        <div></div>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#题目规格张量布局与上游勘误">题目规格、张量布局与上游勘误</a></li><li class="toc-h2"><a href="#原始起始代码与测试框架">原始起始代码与测试框架</a></li><li class="toc-h2"><a href="#硬件执行模型位解包数学推导与带宽收益证明">硬件执行模型、位解包数学推导与带宽收益证明</a></li><li class="toc-h3"><a href="#1-4-bit-位打包布局与有符号-int32-算术右移证明">1. 4-bit 位打包布局与有符号 int32 算术右移证明</a></li><li class="toc-h3"><a href="#2-hbm-带宽压缩有效位宽与-roofline-算术强度推导">2. HBM 带宽压缩、有效位宽与 Roofline 算术强度推导</a></li><li class="toc-h3"><a href="#3-两种-triton-加载架构的工程权衡">3. 两种 Triton 加载架构的工程权衡</a></li><li class="toc-h2"><a href="#完整参考题解与逐行剖析">完整参考题解与逐行剖析</a></li><li class="toc-h3"><a href="#参考实现策略-a紧凑加载-片上寄存器解包-tlreshape">参考实现（策略 A：紧凑加载 + 片上寄存器解包 + tl.reshape）</a></li><li class="toc-h3"><a href="#逐行张量形态triton-ir-静态类型与硬件执行剖析">逐行张量形态、Triton IR 静态类型与硬件执行剖析</a></li><li class="toc-h3"><a href="#单元素对齐验证追踪逻辑坐标-j-0-l-11">单元素对齐验证：追踪逻辑坐标 $(j = 0, l = 11)$</a></li><li class="toc-h2"><a href="#常见错误与工程陷阱">常见错误与工程陷阱</a></li><li class="toc-h2"><a href="#工程自测题">工程自测题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GPU Puzzle 3：Guards（越界保护与 Warp 掩码） · GPU & Triton Puzzles 交互精学版</title>
+  <meta name="description" content="线程数大于数组长度时的边界条件保护与 SIMT 执行掩码" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">GPU × Triton Puzzles<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://seanium.github.io/ai-infra-learning-hub/" target="_blank" rel="noopener" aria-label="AI Infra 学习导航" title="AI Infra 学习导航">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="1"/><rect x="2" y="9.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9.5" width="4.5" height="4.5" rx="1"/></svg>
+      </a>
+      <a class="icon-btn" href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">GPU-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">Triton-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/gpu-triton-puzzles-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与执行模型</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">总览</span><span>双轨题库总览</span></a>
+<div class="sidebar-group-title">GPU Puzzles (CUDA 线程级)</div>
+<a class="nav-link" href="../gpu-p01-map/"><span class="nav-part">GPU P01</span><span>GPU P1：Map</span></a>
+<a class="nav-link" href="../gpu-p02-zip/"><span class="nav-part">GPU P02</span><span>GPU P2：Zip</span></a>
+<a class="nav-link active" href="../gpu-p03-guards/"><span class="nav-part">GPU P03</span><span>GPU P3：Guards</span></a>
+<a class="nav-link" href="../gpu-p04-map-2d/"><span class="nav-part">GPU P04</span><span>GPU P4：Map 2D</span></a>
+<a class="nav-link" href="../gpu-p05-broadcast/"><span class="nav-part">GPU P05</span><span>GPU P5：Broadcast</span></a>
+<a class="nav-link" href="../gpu-p06-blocks/"><span class="nav-part">GPU P06</span><span>GPU P6：Blocks</span></a>
+<a class="nav-link" href="../gpu-p07-blocks-2d/"><span class="nav-part">GPU P07</span><span>GPU P7：Blocks 2D</span></a>
+<a class="nav-link" href="../gpu-p08-shared/"><span class="nav-part">GPU P08</span><span>GPU P8：Shared</span></a>
+<a class="nav-link" href="../gpu-p09-pooling/"><span class="nav-part">GPU P09</span><span>GPU P9：Pooling</span></a>
+<a class="nav-link" href="../gpu-p10-dot-product/"><span class="nav-part">GPU P10</span><span>GPU P10：Dot Product</span></a>
+<a class="nav-link" href="../gpu-p11-conv1d/"><span class="nav-part">GPU P11</span><span>GPU P11：1D Conv</span></a>
+<a class="nav-link" href="../gpu-p12-prefix-sum/"><span class="nav-part">GPU P12</span><span>GPU P12：Prefix Sum</span></a>
+<a class="nav-link" href="../gpu-p13-axis-sum/"><span class="nav-part">GPU P13</span><span>GPU P13：Axis Sum</span></a>
+<a class="nav-link" href="../gpu-p14-matmul/"><span class="nav-part">GPU P14</span><span>GPU P14：MatMul</span></a>
+<div class="sidebar-group-title">Triton Puzzles (Block 级)</div>
+<a class="nav-link" href="../triton-p01-const-add/"><span class="nav-part">Triton P01</span><span>Triton P1：Const Add</span></a>
+<a class="nav-link" href="../triton-p02-const-add-block/"><span class="nav-part">Triton P02</span><span>Triton P2：Const Block</span></a>
+<a class="nav-link" href="../triton-p03-outer-add/"><span class="nav-part">Triton P03</span><span>Triton P3：Outer Add</span></a>
+<a class="nav-link" href="../triton-p04-outer-add-block/"><span class="nav-part">Triton P04</span><span>Triton P4：Outer Block</span></a>
+<a class="nav-link" href="../triton-p05-fused-outer-mul/"><span class="nav-part">Triton P05</span><span>Triton P5：Fused Mul</span></a>
+<a class="nav-link" href="../triton-p06-fused-bwd/"><span class="nav-part">Triton P06</span><span>Triton P6：Backward</span></a>
+<a class="nav-link" href="../triton-p07-long-sum/"><span class="nav-part">Triton P07</span><span>Triton P7：Long Sum</span></a>
+<a class="nav-link" href="../triton-p08-long-softmax/"><span class="nav-part">Triton P08</span><span>Triton P8：Long Softmax</span></a>
+<a class="nav-link" href="../triton-p09-flashattn/"><span class="nav-part">Triton P09</span><span>Triton P9：FlashAttn</span></a>
+<a class="nav-link" href="../triton-p10-conv2d/"><span class="nav-part">Triton P10</span><span>Triton P10：Conv2D</span></a>
+<a class="nav-link" href="../triton-p11-matmul/"><span class="nav-part">Triton P11</span><span>Triton P11：MatMul</span></a>
+<a class="nav-link" href="../triton-p12-quant-matmul/"><span class="nav-part">Triton P12</span><span>Triton P12：INT4 GEMM</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">GPU P03 · 交互精学版</div>
+        <h1 class="chapter-title">GPU Puzzle 3：Guards（越界保护与 Warp 掩码）</h1>
+        <p class="chapter-subtitle">线程数大于数组长度时的边界条件保护与 SIMT 执行掩码</p>
+        <div class="chapter-meta">
+          <span>原仓库：<a href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">srush/GPU-Puzzles ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">srush/Triton-Puzzles ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>在 <a href="../gpu-p01-map/">GPU Puzzle 1：Map</a> 与 <a href="../gpu-p02-zip/">GPU Puzzle 2：Zip</a> 中，启动的线程总数恰好等于张量长度（$T = N = 4$），每条线程与每个数组槽位严格一一对应。真实 GPU 核函数几乎不可能满足这种理想对齐——当启动线程数大于有效元素数（$T > N$）时，多余线程若直接按 <code>threadIdx.x</code> 访问全局显存，会立刻触发越界读写。本节通过 <strong>Guard（边界守卫）</strong> 建立 CUDA 线程级越界防护的标准范式，并深入剖析其在 GPU 硬件 Warp 中的谓词掩码执行机制。</p>
+<h2 id="题目规格与原始数据流图">题目规格与原始数据流图</h2>
+<p>上游题目要求如下（对应 <code>GPU_puzzlers.ipynb</code> Cell 20）：</p>
+<blockquote>
+<p><strong>Puzzle 3 - Guards</strong>：实现一个 GPU 核函数，将输入向量 <code>a</code> 的每个位置加 <code>10</code> 并写入输出向量 <code>out</code>。当前启动的线程数多于数组元素位置数。</p>
+</blockquote>
+<p>与 Puzzle 1 相同，本题复用参考规范 <code>map_spec(a) = a + 10</code>，但启动配置改为 <strong>8 条线程处理 4 个元素</strong>，同时额外向核函数传入标量参数 <code>size</code>。完整张量形状、参数与网格配置如下表所示：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">项目</th>
+<th style="text-align:left">变量 / 配置</th>
+<th style="text-align:left">形状与取值</th>
+<th style="text-align:left">说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>输入张量</strong></td>
+<td style="text-align:left"><code>a</code></td>
+<td style="text-align:left"><code>(4,)</code>，<code>[0, 1, 2, 3]</code></td>
+<td style="text-align:left"><code>np.arange(SIZE)</code>，1D 全局显存输入向量</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>输出张量</strong></td>
+<td style="text-align:left"><code>out</code></td>
+<td style="text-align:left"><code>(4,)</code>，初始全 <code>0.0</code></td>
+<td style="text-align:left">目标输出为 <code>[10., 11., 12., 13.]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>长度参数</strong></td>
+<td style="text-align:left"><code>size</code></td>
+<td style="text-align:left">标量 <code>4</code>（来自 <code>args=[SIZE]</code>）</td>
+<td style="text-align:left">显式传入有效元素总数 $N$，用于边界比较</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>网格配置</strong></td>
+<td style="text-align:left"><code>blockspergrid</code></td>
+<td style="text-align:left"><code>Coord(1, 1)</code>（默认值）</td>
+<td style="text-align:left">共启动 $1 \times 1 = 1$ 个 Thread Block</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>块内线程</strong></td>
+<td style="text-align:left"><code>threadsperblock</code></td>
+<td style="text-align:left"><code>Coord(8, 1)</code></td>
+<td style="text-align:left">沿 $x$ 维启动 $8$ 条线程，满足 $T = 8 > N = 4$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>目标访存指标</strong></td>
+<td style="text-align:left"><code>Score (Max Per Thread)</code></td>
+<td style="text-align:left">Global Reads <code>1</code> / Global Writes <code>1</code></td>
+<td style="text-align:left">活跃线程读 1 次、写 1 次；冗余线程 0 读写；Shared 读写均为 <code>0</code></td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/gpu/gpu_puzzle_3_guards_c21_1.svg" alt="GPU Puzzle 3（Guard）初始数据流图：顶部 8 个彩色机器人对应 threadsperblock=Coord(8, 1) 启动的 8 条 CUDA 线程（threadIdx.x = 0..7），下方 Block 0 0 内输入向量 a 与输出向量 out 各自仅有 4 个合法元素槽位（SIZE = 4）" loading="lazy" /><figcaption>GPU Puzzle 3（Guard）初始数据流图：顶部 8 个彩色机器人对应 threadsperblock=Coord(8, 1) 启动的 8 条 CUDA 线程（threadIdx.x = 0..7），下方 Block 0 0 内输入向量 a 与输出向量 out 各自仅有 4 个合法元素槽位（SIZE = 4）</figcaption></figure>
+<p>观察原版 Chalk 数据流图即可直接看出本题的核心矛盾：顶部有 <strong>8 个线程机器人</strong>（<code>local_i = 0, 1, ..., 7</code>），而下方 <code>Block 0 0</code> 中数组 <code>a</code> 和 <code>out</code> 各自只有 <strong>4 个方格</strong>（索引 <code>0, 1, 2, 3</code>）。只有前 4 条线程拥有合法的数据槽位，后 4 条线程必须被边界守卫拦下，不产生任何读写连线。</p>
+<h2 id="初始代码与测试框架">初始代码与测试框架</h2>
+<p>上游 Notebook（Cell 21 与 Cell 22，复用 Cell 14 的 <code>map_spec</code>）给出的完整初始代码与验证入口如下：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 复用自 Puzzle 1（Cell 14）的参考规范</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">map_spec</span>(<span class="hljs-params">a</span>):
+    <span class="hljs-keyword">return</span> a + <span class="hljs-number">10</span>
+
+
+<span class="hljs-comment"># Cell 21：初始核函数框架与可视化追踪</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">map_guard_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, size</span>) -&gt; <span class="hljs-literal">None</span>:
+        local_i = cuda.threadIdx.x
+        <span class="hljs-comment"># FILL ME IN (roughly 2 lines)</span>
+
+    <span class="hljs-keyword">return</span> call
+
+
+SIZE = <span class="hljs-number">4</span>
+out = np.zeros((SIZE,))
+a = np.arange(SIZE)
+problem = CudaProblem(
+    <span class="hljs-string">&quot;Guard&quot;</span>,
+    map_guard_test,
+    [a],
+    out,
+    [SIZE],
+    threadsperblock=Coord(<span class="hljs-number">8</span>, <span class="hljs-number">1</span>),
+    spec=map_spec,
+)
+problem.show()
+</code></pre>
+<pre><code class="hljs language-python"><span class="hljs-comment"># Cell 22：在 Numba CUDA 上执行数值校验</span>
+problem.check()
+</code></pre>
+<p>注意测试框架中两个关键接口细节：</p>
+<ol>
+<li><strong>显式传递长度参数 <code>size</code></strong>：<code>CudaProblem</code> 的第 5 个位置参数 <code>args=[SIZE]</code> 会在调用核函数时通过 <code>*self.args</code> 展开，依次绑定到 <code>call(out, a, size)</code> 的末尾参数。在底层 C++ CUDA 中，设备端拿到的只是裸指针（如 <code>float* a</code>），本身不包含数组长度元数据；本题也沿用这一硬件约束，要求核函数必须读取显式传入的 <code>size</code>，而不是依赖 Python/NumPy 对象属性。</li>
+<li><strong>双模运行中的越界检测差异</strong>：执行 <code>problem.show()</code> 时，<code>lib.py</code> 通过纯 Python 循环枚举全部 8 条线程，并在 <code>Table.__getitem__</code> 与 <code>Table.__setitem__</code> 中显式检查 <code>if index[0] &gt;= self.size[0]: assert False, &quot;bad size&quot;</code>。只要有任意一条线程（例如 <code>local_i = 4</code>）尝试读取 <code>a[4]</code> 或写入 <code>out[4]</code>，符号追踪器会立刻抛出断言错误并中止绘图。</li>
+</ol>
+<h2 id="第一性原理推导为什么线程数必然大于元素数">第一性原理推导：为什么线程数必然大于元素数</h2>
+<p>在真实 GPU 编程中，线程总数大于数组长度不是刻意制造的边界特例，而是 <strong>固定块大小启动</strong> 与 <strong>Warp 硬件调度粒度</strong> 共同导致的必然结果。</p>
+<div class="formula-card">
+<div class="box-label">数学推导：向上取整分块网格与冗余线程上界</div>
+<p>设待处理的一维张量长度为 $N \in \mathbb{Z}^+$，每个线程块（Thread Block）包含的固定线程数为 $B = \text{blockDim}.x$（工程上通常取 Warp 大小 $W = 32$ 的整数倍，如 $128$、$256$ 或 $512$）。为确保全部 $N$ 个元素均被覆盖，启动的线程块数量 $G = \text{gridDim}.x$ 必须满足向上取整关系：</p>
+<p>\[G = \left\lceil \frac{N}{B} \right\rceil = \left\lfloor \frac{N + B - 1}{B} \right\rfloor\]</p>
+<p>由此启动的总线程数为：</p>
+<p>\[T_{\text{total}} = G \cdot B = \left\lceil \frac{N}{B} \right\rceil \cdot B \ge N\]</p>
+<p>由于向上取整满足不等式 $\frac{N}{B} \le \left\lceil \frac{N}{B} \right\rceil < \frac{N}{B} + 1$，两边同乘 $B$ 得：</p>
+<p>\[N \le T_{\text{total}} < N + B\]</p>
+<p>移项即得超出有效范围的<strong>冗余线程数</strong>（Tail / Excess Threads）精确边界：</p>
+<p>\[T_{\text{excess}} = T_{\text{total}} - N = \begin{cases} 0, & \text{当 } B \mid N \text{（整除）} \\ B - (N \bmod B), & \text{当 } B \nmid N \text{（非整除）} \end{cases} \in [0,\; B - 1]\]</p>
+<p>代入 Puzzle 3 的单块参数（$N = 4$，$B = 8$）：</p>
+<p>\[G = \left\lceil \frac{4}{8} \right\rceil = 1, \qquad T_{\text{total}} = 1 \times 8 = 8, \qquad T_{\text{excess}} = 8 - 4 = 4\]</p>
+<p>这 $4$ 条冗余线程恰好对应最后一个（也是唯一一个）线程块尾部的局部索引 $\{4, 5, 6, 7\}$。在后续多块题目（<a href="../gpu-p06-blocks/">GPU Puzzle 6：Blocks</a>）中，这一推导无需任何修改，只需将局部坐标 <code>local_i</code> 替换为全局坐标 <code>i = blockIdx.x * blockDim.x + threadIdx.x</code>。</p>
+</div>
+<h3 id="索引定义域与-guard-谓词">索引定义域与 Guard 谓词</h3>
+<p>把启动线程的索引集合记为 $\mathcal{T}$，输入输出张量的合法地址集合记为 $\mathcal{D}$：</p>
+<p>\[\mathcal{T} = \{0, 1, \dots, \text{blockDim}.x - 1\} = \{0, 1, 2, 3, 4, 5, 6, 7\}\]</p>
+<p>\[\mathcal{D} = \{0, 1, \dots, \text{size} - 1\} = \{0, 1, 2, 3\}\]</p>
+<p>因为硬件注入的线程坐标 <code>cuda.threadIdx.x</code> 恒为非负整数（$\text{local\_i} \ge 0$），判断线程坐标是否落在合法内存域 $\mathcal{D}$ 内的充要条件化简为单一上界谓词：</p>
+<p>\[\text{local\_i} \in \mathcal{D} \iff 0 \le \text{local\_i} < \text{size} \iff \text{local\_i} < \text{size}\]</p>
+<p>因此，每条线程 $t = \text{local\_i}$ 的分段执行语义为：</p>
+<p>\[\text{Action}(t) = \begin{cases} \text{out}[t] \leftarrow a[t] + 10, & 0 \le t < \text{size} \\ \text{空操作（Guard 屏蔽，零全局访存）}, & \text{size} \le t < \text{blockDim}.x \end{cases}\]</p>
+<p>将 <code>SIZE = 4</code>、<code>threadsperblock = Coord(8, 1)</code> 展开为逐线程执行追踪表：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">线程号 <code>local_i</code></th>
+<th style="text-align:center">条件 <code>local_i &lt; 4</code></th>
+<th style="text-align:center">全局读取 <code>a[local_i]</code></th>
+<th style="text-align:center">全局写入 <code>out[local_i]</code></th>
+<th style="text-align:center">写入数值</th>
+<th style="text-align:left">硬件执行状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>True</code></td>
+<td style="text-align:center">读 <code>a[0] = 0</code></td>
+<td style="text-align:center">写 <code>out[0]</code></td>
+<td style="text-align:center"><code>10</code></td>
+<td style="text-align:left">活跃（Active Lane）</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>True</code></td>
+<td style="text-align:center">读 <code>a[1] = 1</code></td>
+<td style="text-align:center">写 <code>out[1]</code></td>
+<td style="text-align:center"><code>11</code></td>
+<td style="text-align:left">活跃（Active Lane）</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>2</code></td>
+<td style="text-align:center"><code>True</code></td>
+<td style="text-align:center">读 <code>a[2] = 2</code></td>
+<td style="text-align:center">写 <code>out[2]</code></td>
+<td style="text-align:center"><code>12</code></td>
+<td style="text-align:left">活跃（Active Lane）</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>3</code></td>
+<td style="text-align:center"><code>True</code></td>
+<td style="text-align:center">读 <code>a[3] = 3</code></td>
+<td style="text-align:center">写 <code>out[3]</code></td>
+<td style="text-align:center"><code>13</code></td>
+<td style="text-align:left">活跃（Active Lane）</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>4</code></td>
+<td style="text-align:center"><code>False</code></td>
+<td style="text-align:center">无</td>
+<td style="text-align:center">无</td>
+<td style="text-align:center">—</td>
+<td style="text-align:left">屏蔽（Masked / Guarded）</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>5</code></td>
+<td style="text-align:center"><code>False</code></td>
+<td style="text-align:center">无</td>
+<td style="text-align:center">无</td>
+<td style="text-align:center">—</td>
+<td style="text-align:left">屏蔽（Masked / Guarded）</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>6</code></td>
+<td style="text-align:center"><code>False</code></td>
+<td style="text-align:center">无</td>
+<td style="text-align:center">无</td>
+<td style="text-align:center">—</td>
+<td style="text-align:left">屏蔽（Masked / Guarded）</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>7</code></td>
+<td style="text-align:center"><code>False</code></td>
+<td style="text-align:center">无</td>
+<td style="text-align:center">无</td>
+<td style="text-align:center">—</td>
+<td style="text-align:left">屏蔽（Masked / Guarded）</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="交互模拟观察不同-n-与-texttpb-下的边界守卫行为">交互模拟：观察不同 $N$ 与 $\text{TPB}$ 下的边界守卫行为</h3>
+<p>调整下方检查器中的<strong>有效张量长度 N</strong>与<strong>Block 内线程数 TPB</strong>，观察两个关键状态切换：</p>
+<ul>
+<li>先将滑块设为 <strong><code>N = 4</code>、<code>TPB = 8</code></strong>，复现 Puzzle 3 的精确配置：观察 <code>tid = 0..3</code> 对应有效写回 <code>out[0..3]</code>，<code>tid = 4..7</code> 被 <code>GUARD</code> 拦截，且右侧指标提示无 Guard 时的越界崩溃风险。</li>
+<li>再将 <strong><code>N</code> 从 <code>4</code> 逐步拉升至 <code>8</code></strong>（保持 <code>TPB = 8</code>）：观察屏蔽线程数逐一递减；当 <code>N == TPB</code> 时进入满载对齐态（零空转线程），恰好退化为 Puzzle 1 的场景。</li>
+<li>最后尝试 <strong><code>N = 7</code>、<code>TPB = 8</code></strong> 等非对齐临界值：即使只多出 <code>1</code> 条尾部线程，只要缺少 Guard 仍会触发越界写内存风险。</li>
+</ul>
+<div data-widget="pz-thread-grid"></div>
+<h2 id="底层硬件机制simt-谓词掩码warp-分歧与越界后果">底层硬件机制：SIMT 谓词掩码、Warp 分歧与越界后果</h2>
+<p>理解 <code>if local_i &lt; size:</code> 不应停留在高级语言的分支语义，而要直接看它在 NVIDIA 流多处理器（SM）上的硬件执行路径。</p>
+<div class="intuition-box">
+<div class="box-label">硬件第一性原理：Warp Active Mask 与编译期谓词化（Predication）</div>
+<p>在 NVIDIA GPU 上，线程块内的线程按每 <strong>32 条线程组成一个 Warp</strong> 锁步调度（SIMT，单指令多线程）。在 Puzzle 3 中，全部 8 条线程落在同一个 Warp（Warp 0）的 Lane <code>0..7</code>（Lane <code>8..31</code> 在启动时即处于关闭态）。</p>
+<p>当 Warp 0 执行 <code>if local_i &lt; size:</code> 时，硬件并<strong>不会</strong>让不同线程跳转到不同程序计数器并发运行，而是按以下两步处理：</p>
+<ol>
+<li><strong>生成逐通道谓词位（Per-Lane Predicate）</strong>：SM 的整数单元执行比较指令（PTX 层面形如 <code>setp.lt.s32 %p1, %r_tid, %r_size</code>），为每条通道写入 1 bit 谓词值。在 <code>SIZE = 4</code> 时，Lane <code>0..3</code> 的 <code>%p1 = 1</code>，Lane <code>4..7</code> 的 <code>%p1 = 0</code>，对应的 32-bit 活跃执行掩码（Active Mask）为 <code>0x0000000F</code>。</li>
+<li><strong>谓词化指令抑制（Predicated Execution）</strong>：由于本题的 <code>if</code> 块体极短且<strong>不存在 <code>else</code> 分支</strong>，NVCC/PTX 编译器通常直接生成带谓词前缀的机器指令（例如 <code>@%p1 ld.global</code>、<code>@%p1 add</code>、<code>@%p1 st.global</code>），甚至无需发射真正的控制流跳转指令。对于 <code>%p1 == 0</code> 的 Lane <code>4..7</code>，硬件在执行阶段直接屏蔽其访存请求与寄存器写回——不会向 L1/L2 Cache 或 HBM 发出任何地址事务，也不会产生二次遍历 <code>else</code> 路径的串行化开销。</li>
+</ol>
+<p>换言之，单边边界守卫 <code>if local_i &lt; size:</code> 带来的唯一代价是尾部单个 Warp 内的<strong>通道利用率下降</strong>（本例为 $4/32 = 12.5\%$），而不会引起双分支 Warp Divergence（分支发散）导致的指令吞吐减半。在大规模计算中（如 $N = 10^6$、$B = 256$），只有全网格的<strong>最后一个 Block 内的最后一个 Warp</strong> 存在部分屏蔽通道，整体额外开销接近于零。</p>
+</div>
+<h3 id="无-guard-越界访存符号追踪器-vs-物理-gpu-行为对照">无 Guard 越界访存：符号追踪器 vs 物理 GPU 行为对照</h3>
+<p>很多初学者在真实 GPU 上漏写 Guard 时，偶尔会发现小规模单元测试居然“没有报错”，误以为越界无关紧要。下表对比了不同运行环境对越界读写的真实反应：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">运行环境</th>
+<th style="text-align:left">越界读 <code>a[4..7]</code> 的后果</th>
+<th style="text-align:left">越界写 <code>out[4..7]</code> 的后果</th>
+<th style="text-align:left">工程排查手段</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong><code>lib.py</code>（<code>problem.show()</code>）</strong></td>
+<td style="text-align:left">立即抛出 <code>AssertionError: bad size</code></td>
+<td style="text-align:left">立即抛出 <code>AssertionError: bad size</code></td>
+<td style="text-align:left">直接根据报错堆栈定位越界行</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>物理 GPU（同内存页内）</strong></td>
+<td style="text-align:left">静默读入相邻张量或未初始化垃圾数据</td>
+<td style="text-align:left"><strong>静默破坏相邻张量内存</strong>（Silent Data Corruption），测试可能偶然通过却污染下游结果</td>
+<td style="text-align:left">启用 <code>compute-sanitizer --tool memcheck</code> 精确捕获逐字节越界</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>物理 GPU（跨未映射虚拟页）</strong></td>
+<td style="text-align:left">触发硬件页错误 <code>CUDA_ERROR_ILLEGAL_ADDRESS</code></td>
+<td style="text-align:left">触发 <code>CUDA_ERROR_ILLEGAL_ADDRESS</code>，整个 CUDA 上下文进入不可恢复错误态</td>
+<td style="text-align:left"><code>CUDA_LAUNCH_BLOCKING=1</code> 配合 <code>compute-sanitizer</code> 定位出错核函数</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="跨体系对照cuda-标量-guard-vs-triton-向量-mask">跨体系对照：CUDA 标量 Guard vs Triton 向量 Mask</h3>
+<p>将本题的线程级守卫映射到块级编程模型（对应 <a href="../triton-p02-const-add-block/">Triton Puzzle 2：Constant Add Block</a>），可以看到两者在底层生成的是完全相同的硬件谓词访存逻辑，只是编程抽象粒度不同：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left">GPU-Puzzles（CUDA 线程级 SIMT）</th>
+<th style="text-align:left">Triton-Puzzles（Triton 块级 SPMD）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>索引对象</strong></td>
+<td style="text-align:left">标量线程号 <code>local_i = cuda.threadIdx.x</code></td>
+<td style="text-align:left">长度 $B_0 = 2^k$ 的索引向量 <code>offs = pid * B0 + tl.arange(0, B0)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>边界保护语法</strong></td>
+<td style="text-align:left">控制流守卫 <code>if local_i &lt; size:</code></td>
+<td style="text-align:left">布尔掩码张量 <code>mask = offs &lt; N0</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>访存抑制位置</strong></td>
+<td style="text-align:left">包裹整个读-算-写语句块</td>
+<td style="text-align:left">显式传入 <code>tl.load(ptr + offs, mask=mask, other=0.0)</code> 与 <code>tl.store(ptr + offs, val, mask=mask)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>底层硬件指令</strong></td>
+<td style="text-align:left">经编译器降级为带谓词 <code>@%p</code> 的 <code>LDG</code> / <code>STG</code></td>
+<td style="text-align:left">经 Triton-MLIR/LLVM 降级为同样带谓词掩码的向量化 <code>LDG</code> / <code>STG</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="参考题解与逐行剖析">参考题解与逐行剖析</h2>
+<details><summary>展开完整参考题解与逐行剖析</summary>
+<h3 id="完整验证代码">完整验证代码</h3>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">map_guard_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, size</span>) -&gt; <span class="hljs-literal">None</span>:
+        local_i = cuda.threadIdx.x
+        <span class="hljs-keyword">if</span> local_i &lt; size:
+            out[local_i] = a[local_i] + <span class="hljs-number">10</span>
+
+    <span class="hljs-keyword">return</span> call
+</code></pre>
+<h3 id="逐行剖析">逐行剖析</h3>
+<ol>
+<li><strong><code>local_i = cuda.threadIdx.x</code></strong>：获取当前线程在块内 $x$ 维度的局部编号。在 <code>threadsperblock=Coord(8, 1)</code> 配置下，8 条线程并行获得 <code>local_i</code> $\in \{0, 1, 2, 3, 4, 5, 6, 7\}$。</li>
+<li><strong><code>if local_i &lt; size:</code></strong>：建立严格的半开区间边界守卫 $[0, \text{size})$。由于 <code>cuda.threadIdx.x</code> 恒满足 $\ge 0$，该条件精确筛出索引 <code>0, 1, 2, 3</code>，并将 <code>4, 5, 6, 7</code> 全部拦截。</li>
+<li><strong><code>out[local_i] = a[local_i] + 10</code></strong>：<strong>全局读 <code>a[local_i]</code>、标量加 <code>10</code> 与全局写 <code>out[local_i]</code> 三者全部位于 Guard 保护内部</strong>。因此冗余线程 <code>4..7</code> 既不会触发越界写，也不会触发越界读。</li>
+</ol>
+<h3 id="验证输出与访存计分">验证输出与访存计分</h3>
+<p>运行 <code>problem.show()</code> 后，Chalk 图中仅索引 <code>0..3</code> 存在由 <code>a[i]</code> 指向 <code>out[i]</code> 的 4 条彩色连线，顶部后 4 个线程机器人无任何访存轨迹，且终端输出：</p>
+<pre><code class="hljs language-text"># Guard
+
+   Score (Max Per Thread):
+   |  Global Reads | Global Writes |  Shared Reads | Shared Writes |
+   |             1 |             1 |             0 |             0 |
+</code></pre>
+<p><code>Score</code> 统计的是 Block <code>(0, 0)</code> 内<strong>所有线程的最大值</strong>：线程 <code>0..3</code> 各执行 1 次全局读和 1 次全局写，线程 <code>4..7</code> 均为 0 次，因此最终统计为 <code>1 / 1 / 0 / 0</code>。随后运行 <code>problem.check()</code>，<code>out</code> 计算得到 <code>[10., 11., 12., 13.]</code>，与 <code>map_spec(a)</code> 完全一致，输出 <code>Passed Tests!</code>。</p>
+<h3 id="关于提前返回写法的说明">关于提前返回写法的说明</h3>
+<p>在本题中，写成早退形式（Early Return）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">map_guard_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, size</span>) -&gt; <span class="hljs-literal">None</span>:
+        local_i = cuda.threadIdx.x
+        <span class="hljs-keyword">if</span> local_i &gt;= size:
+            <span class="hljs-keyword">return</span>
+        out[local_i] = a[local_i] + <span class="hljs-number">10</span>
+
+    <span class="hljs-keyword">return</span> call
+</code></pre>
+<p>在纯逐元素核函数中语义与 <code>if local_i &lt; size:</code> 等价且可通过测试。但请务必注意：<strong>一旦后续核函数引入块内共享内存与 <code>cuda.syncthreads()</code> 同步屏障，提前 <code>return</code> 将成为致命死锁隐患</strong>（详见下方陷阱分析）。养成使用局部作用域 <code>if local_i &lt; size:</code> 包裹访存的习惯更安全、更通用。</p>
+</details>
+<h2 id="高频工程陷阱与调试清单">高频工程陷阱与调试清单</h2>
+<p>在编写带边界守卫的 CUDA 核函数时，以下 5 类错误最为常见：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">陷阱类别</th>
+<th style="text-align:left">错误代码片段</th>
+<th style="text-align:left">触发后果与根因</th>
+<th style="text-align:left">正确修复方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>1. Off-by-One 边界写错</strong></td>
+<td style="text-align:left"><code>if local_i &lt;= size:</code></td>
+<td style="text-align:left"><code>local_i == 4</code> 被误放行，0-indexed 合法上界是 <code>size - 1</code> 而非 <code>size</code>，触发越界</td>
+<td style="text-align:left">严格使用 <code>&lt;</code>：<code>if local_i &lt; size:</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2. 只守卫写、不守卫读</strong></td>
+<td style="text-align:left"><code>v = a[local_i] + 10</code><br><code>if local_i &lt; size: out[local_i] = v</code></td>
+<td style="text-align:left">线程 <code>4..7</code> 仍会执行越界全局读 <code>a[4..7]</code>，<code>lib.py</code> 报错 <code>bad size</code>，真卡可引发非法地址页错误</td>
+<td style="text-align:left">将读与写全部放入 <code>if local_i &lt; size:</code> 内部</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>3. 硬编码尺寸或调 Python API</strong></td>
+<td style="text-align:left"><code>if local_i &lt; 4:</code> 或 <code>len(a)</code></td>
+<td style="text-align:left">硬编码无法泛化到任意输入长度；CUDA 设备端裸指针规范下不可依赖动态属性</td>
+<td style="text-align:left">始终与核函数参数 <code>size</code> 比较</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>4. 提前 <code>return</code> 撞上同步屏障</strong></td>
+<td style="text-align:left"><code>if i &gt;= size: return</code><br><code>...</code><br><code>cuda.syncthreads()</code></td>
+<td style="text-align:left">越界线程提前退出而未抵达屏障，其余活跃线程在 <code>syncthreads()</code> 处<strong>永久死锁</strong>（或未定义行为）</td>
+<td style="text-align:left">仅用 <code>if i &lt; size:</code> 守卫访存，把 <code>cuda.syncthreads()</code> 放在所有线程均可达的统一控制流处</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>5. 偏移索引漏检下界 / 破坏单射导致竞态</strong></td>
+<td style="text-align:left"><code>a[local_i - 1]</code> 漏检 <code>&gt;= 0</code>；或误写 <code>out[local_i % size]</code></td>
+<td style="text-align:left">负偏移在真卡上向前越界；取模映射会让线程 <code>0</code> 与线程 <code>4</code> 同时写入 <code>out[0]</code>，产生<strong>数据竞争（Race Condition）</strong></td>
+<td style="text-align:left">偏移索引须双边检查 <code>0 &lt;= idx &lt; size</code>；保持线程到输出位置的单射关系</td>
+</tr>
+</tbody>
+</table></div>
+<p>特别强调第 4 点与第 5 点：</p>
+<ul>
+<li><strong>同步屏障前瞻</strong>：本题尚未涉及 <code>cuda.shared.array</code> 与 <code>cuda.syncthreads()</code>，但从 <a href="../gpu-p08-shared/">GPU Puzzle 8：Shared Memory</a> 开始，所有共享内存核函数都要求<strong>块内全部线程（包括被 Guard 屏蔽的尾部线程）共同到达每一次 <code>cuda.syncthreads()</code></strong>。如果把 <code>if i &gt;= size: return</code> 留在核函数开头，代码在单块对齐测试上可能侥幸通过，一旦遇到非对齐长度就会在真实 GPU 上直接挂死。</li>
+<li><strong>竞态条件防线</strong>：本题每个线程写入自己独享的 <code>out[local_i]</code>，不存在写冲突；切忌为了“不浪费多余线程”而写成 <code>out[local_i % size] = a[local_i % size] + 10</code>——这不仅让有效位置被重复读写两遍（在非幂等操作如 <code>+=</code> 时直接算错），更会制造多线程并发写同一地址的未定义数据竞争。</li>
+</ul>
+<h2 id="工程自测题">工程自测题</h2>
+<details class="problem-details"><summary>自测题 1：计算大规模非对齐启动的块数、冗余线程数与 Warp 利用率</summary><div class="details-body"><p><strong>问题</strong>：设输入向量长度 $N = 1000$，设定每个线程块大小 $B = \text{blockDim}.x = 256$（NVIDIA GPU Warp 大小 $W = 32$）。请推导：</p>
+<ol>
+<li>至少需要启动多少个 Block（$G$）？总线程数 $T_{\text{total}}$ 与被 Guard 屏蔽的线程数 $T_{\text{excess}}$ 各是多少？</li>
+<li>最后一个 Block 内共有多少个 Warp？其中有多少个 Warp 满载活跃、多少个 Warp 发生部分通道屏蔽、多少个 Warp 全部被屏蔽？</li>
+</ol>
+<p><strong>解答</strong>：</p>
+<ol>
+<li>按向上取整公式计算网格大小与总线程数：
+\[G = \left\lceil \frac{1000}{256} \right\rceil = \left\lfloor \frac{1000 + 255}{256} \right\rfloor = 4\]
+\[T_{\text{total}} = 4 \times 256 = 1024, \qquad T_{\text{excess}} = 1024 - 1000 = 24\]</li>
+<li>前 3 个 Block（<code>blockIdx.x = 0, 1, 2</code>）覆盖全局索引 $[0, 767]$，全部满载执行。最后一个 Block（<code>blockIdx.x = 3</code>）包含 $256 / 32 = 8$ 个 Warp，负责全局索引 $[768, 1023]$，其中有效元素数为：
+\[N_{\text{last}} = 1000 - 3 \times 256 = 232\]
+将 $232$ 按 Warp 宽度 $32$ 分解：$232 = 7 \times 32 + 8$。因此最后一个 Block 内：
+<ul>
+<li><strong>7 个 Warp</strong>（Warp 0..6，共 $224$ 条线程）全员满足 <code>i &lt; 1000</code>，满载执行；</li>
+<li><strong>仅 1 个 Warp</strong>（Warp 7，全局索引 $992..1023$）出现部分屏蔽：前 $8$ 条 Lane 活跃，后 $24$ 条 Lane 被 Guard 谓词屏蔽；</li>
+<li><strong>0 个 Warp</strong> 全员被屏蔽。</li>
+</ul>
+</li>
+</ol>
+<p>全网格 $32$ 个 Warp 中仅有 $1$ 个 Warp 存在通道空转，整体硬件利用率高达 $1000 / 1024 \approx 97.66\%$。</p>
+</div></details>
+<details class="problem-details"><summary>自测题 2：先读后守卫（Speculative Read）为何在 GPU 上不可接受？</summary><div class="details-body"><p><strong>问题</strong>：有开发者认为“越界读又不修改数据，只要写入 <code>out</code> 时加 Guard 就够了”，于是写成：</p>
+<pre><code class="hljs language-python">val = a[local_i] + <span class="hljs-number">10</span>
+<span class="hljs-keyword">if</span> local_i &lt; size:
+    out[local_i] = val
+</code></pre>
+<p>这段代码为什么是错误的？在 <code>lib.py</code> 和真实 GPU 上分别会发生什么？</p>
+<p><strong>解答</strong>：</p>
+<ul>
+<li>在 <strong><code>lib.py</code>（<code>problem.show()</code>）</strong> 中：<code>local_i = 4</code> 执行第一行 <code>a[4]</code> 时，直接触发 <code>Table.__getitem__</code> 的越界检查 <code>assert False, &quot;bad size&quot;</code>，程序立即崩溃。</li>
+<li>在 <strong>真实 NVIDIA GPU</strong> 上：即使 <code>val</code> 随后被丢弃，硬件在执行 <code>a[local_i]</code> 时仍然会向显存子系统发出真实的虚拟地址读取请求（<code>LDG</code>）。只要 <code>a</code> 恰好紧贴在设备内存映射页（Virtual Memory Page）的尾部，读取 <code>a[4]</code> 就会踩入未映射页并触发硬件异常 <code>CUDA_ERROR_ILLEGAL_ADDRESS</code>，直接导致整个 CUDA 进程崩溃；即便落在已映射页内，也会无端消耗全局显存带宽并在 <code>compute-sanitizer</code> 下报出 <code>Invalid __global__ read</code> 错误。</li>
+</ul>
+<p>结论：<strong>Guard 必须同时保护所有全局内存读取与写入</strong>，绝不能只保护写操作。</p>
+</div></details>
+<details class="problem-details"><summary>自测题 3：为什么本题只需要 <code>local_i &lt; size</code>，不需要判断 <code>local_i &gt;= 0</code>？</summary><div class="details-body"><p><strong>问题</strong>：如果将守卫写成 <code>if 0 &lt;= local_i &lt; size:</code> 与 <code>if local_i &lt; size:</code> 有区别吗？什么场景下必须加上下界判断？</p>
+<p><strong>解答</strong>：</p>
+<ul>
+<li>在 CUDA 硬件编程模型中，内置维度寄存器 <code>threadIdx.x</code>、<code>blockIdx.x</code>、<code>blockDim.x</code> 均为无符号非负整数，在单纯的正向映射 <code>local_i = cuda.threadIdx.x</code> 下必然满足 <code>local_i &gt;= 0</code>，因此 <code>0 &lt;= local_i</code> 是恒真冗余条件（编译器在静态分析中会直接优化掉）。</li>
+<li>但一旦索引表达式出现<strong>减法偏移</strong>——例如滑动窗口池化（<a href="../gpu-p09-pooling/">GPU Puzzle 9：Pooling</a>）中的 <code>local_i - k</code>，或带光晕（Halo）边界的一维卷积（<a href="../gpu-p11-conv1d/">GPU Puzzle 11：1D Convolution</a>）中的 <code>i - radius</code>——计算出的有符号整数索引就可能小于 <code>0</code>。此时必须同时检查下界 <code>idx &gt;= 0</code> 与上界 <code>idx &lt; size</code>，否则既会在 Python/NumPy 模拟器中意外触发“负索引回绕到数组末尾”的逻辑 Bug，也会在真实 GPU 上触发向前越界访存。</li>
+</ul>
+</div></details>
+<div class="takeaway">
+<div class="box-label">核心要点与下一节衔接</div>
+<ul>
+<li><strong>核心不变量</strong>：当启动线程数超过张量长度（$T > N$）时，必须以 <code>if local_i &lt; size:</code> 将全部全局内存读、算、写操作包裹在合法索引域 $[0, N)$ 内；在 SM 硬件上，单边 Guard 会通过 Warp Active Mask 与谓词化指令实现低开销越界抑制。</li>
+<li><strong>工程铁律</strong>：绝不遗漏读操作保护，绝不硬编码长度常量，并为后续引入 <code>cuda.syncthreads()</code> 保持统一同步路径。</li>
+<li><strong>下一步</strong>：掌握了 1D 线程边界守卫后，进入 <a href="../gpu-p04-map-2d/">GPU Puzzle 4：Map 2D</a>，将线程坐标与 Guard 同步推广到 <code>(threadIdx.x, threadIdx.y)</code> 二维矩阵索引。</li>
+</ul>
+</div>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../gpu-p02-zip/"><span class="pager-dir">← 上一章 (GPU P02)</span><span class="pager-title">GPU P2：Zip</span></a>
+        <a class="pager-card next" href="../gpu-p04-map-2d/"><span class="pager-dir">下一章 (GPU P04) →</span><span class="pager-title">GPU P4：Map 2D</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#题目规格与原始数据流图">题目规格与原始数据流图</a></li><li class="toc-h2"><a href="#初始代码与测试框架">初始代码与测试框架</a></li><li class="toc-h2"><a href="#第一性原理推导为什么线程数必然大于元素数">第一性原理推导：为什么线程数必然大于元素数</a></li><li class="toc-h3"><a href="#索引定义域与-guard-谓词">索引定义域与 Guard 谓词</a></li><li class="toc-h3"><a href="#交互模拟观察不同-n-与-texttpb-下的边界守卫行为">交互模拟：观察不同 $N$ 与 $\text{TPB}$ 下的边界守卫行为</a></li><li class="toc-h2"><a href="#底层硬件机制simt-谓词掩码warp-分歧与越界后果">底层硬件机制：SIMT 谓词掩码、Warp 分歧与越界后果</a></li><li class="toc-h3"><a href="#无-guard-越界访存符号追踪器-vs-物理-gpu-行为对照">无 Guard 越界访存：符号追踪器 vs 物理 GPU 行为对照</a></li><li class="toc-h3"><a href="#跨体系对照cuda-标量-guard-vs-triton-向量-mask">跨体系对照：CUDA 标量 Guard vs Triton 向量 Mask</a></li><li class="toc-h2"><a href="#参考题解与逐行剖析">参考题解与逐行剖析</a></li><li class="toc-h3"><a href="#完整验证代码">完整验证代码</a></li><li class="toc-h3"><a href="#逐行剖析">逐行剖析</a></li><li class="toc-h3"><a href="#验证输出与访存计分">验证输出与访存计分</a></li><li class="toc-h3"><a href="#关于提前返回写法的说明">关于提前返回写法的说明</a></li><li class="toc-h2"><a href="#高频工程陷阱与调试清单">高频工程陷阱与调试清单</a></li><li class="toc-h2"><a href="#工程自测题">工程自测题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>
