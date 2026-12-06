@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GPU Puzzles 11–12：1D Convolution 与 Prefix Sum · GPU & Triton Puzzles 交互精学版</title>
+  <meta name="description" content="Halo 光晕边界加载、并行扫描树（Prefix Scan）与块内同步陷阱" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">GPU × Triton Puzzles<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">GPU-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">Triton-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/gpu-triton-puzzles-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与执行模型</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>双轨题库全景地图</span></a>
+<div class="sidebar-group-title">GPU Puzzles (CUDA 线程级 14 题)</div>
+<a class="nav-link" href="../gpu-p1-p4-threads/"><span class="nav-part">P1</span><span>GPU P1–P4：线程与越界</span></a>
+<a class="nav-link" href="../gpu-p5-p7-blocks/"><span class="nav-part">P2</span><span>GPU P5–P7：广播与分块</span></a>
+<a class="nav-link" href="../gpu-p8-p10-shared/"><span class="nav-part">P3</span><span>GPU P8–P10：共享内存归约</span></a>
+<a class="nav-link active" href="../gpu-p11-p12-conv-scan/"><span class="nav-part">P4</span><span>GPU P11–P12：卷积与前缀和</span></a>
+<a class="nav-link" href="../gpu-p13-p14-axis-matmul/"><span class="nav-part">P5</span><span>GPU P13–P14：轴归约与矩阵乘</span></a>
+<div class="sidebar-group-title">Triton Puzzles (Block 级 12 题)</div>
+<a class="nav-link" href="../triton-p1-p4-blocks/"><span class="nav-part">P6</span><span>Triton P1–P4：块级寻址</span></a>
+<a class="nav-link" href="../triton-p5-p6-fused-bwd/"><span class="nav-part">P7</span><span>Triton P5–P6：融合与反向</span></a>
+<a class="nav-link" href="../triton-p7-p8-sum-softmax/"><span class="nav-part">P8</span><span>Triton P7–P8：长规约与Softmax</span></a>
+<a class="nav-link" href="../triton-p9-flashattn/"><span class="nav-part">P9</span><span>Triton P9：FlashAttention</span></a>
+<a class="nav-link" href="../triton-p10-conv2d/"><span class="nav-part">P10</span><span>Triton P10：2D 卷积核</span></a>
+<a class="nav-link" href="../triton-p11-p12-matmul-quant/"><span class="nav-part">P11</span><span>Triton P11–P12：MatMul与量化</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 4 · 26 题交互精学版</div>
+        <h1 class="chapter-title">GPU Puzzles 11–12：1D Convolution 与 Prefix Sum</h1>
+        <p class="chapter-subtitle">Halo 光晕边界加载、并行扫描树（Prefix Scan）与块内同步陷阱</p>
+        <div class="chapter-meta">
+          <span>原仓库：<a href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">srush/GPU-Puzzles ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">srush/Triton-Puzzles ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>前面三道共享内存题（P8–P10）中，所有计算都局限在单个 Thread Block 内部，或仅需每个线程加载一个本地元素。一旦算子需要<strong>跨 Block 边界读取相邻数据</strong>，或在 Block 内部执行<strong>对数级深度的并行规约</strong>，仅靠简单的 <code>shared[local_i] = a[i]</code> 就不再够用。</p>
+<p>本章精解 GPU Puzzles 的两道核心分水岭题目：</p>
+<div class="guide-hero-grid"><div class="guide-card accent-blue"><div class="guide-card-title">Puzzle 11 · 1D Convolution</div>
+多 Block 滑窗卷积。引入 <strong>Halo（光晕重叠区）</strong> 概念：每个 Block 需在共享内存中多缓存右侧 `b_size - 1` 个跨界元素，并通过互斥线程分组将每线程全局访存严格压低至 <strong>2 读 1 写</strong>。</div>
+<div class="guide-card accent-green"><div class="guide-card-title">Puzzle 12 · Prefix Sum</div>
+块内并行树形规约（Parallel Reduction / Blelloch Up-Sweep）。利用步长翻倍 `stride = 1, 2, 4, ...` 将串行 $O(\text{TPB})$ 求和压缩至 $O(\log_2 \text{TPB})$ 同步深度，并剖析多 Block 两阶段完整前缀和（Scan）扩展方案。</div></div>
+<hr>
+<h2 id="puzzle-111d-convolution一维卷积与-halo-边界加载">Puzzle 11：1D Convolution（一维卷积与 Halo 边界加载）</h2>
+<h3 id="原题规格与约束">原题规格与约束</h3>
+<p>题目要求实现通用的一维卷积核函数，计算输入向量 <code>a</code> 与卷积核 <code>b</code> 的卷积（严格来说是无核翻转、右侧零填充的 1D 互相关）并写入 <code>out</code>。核心硬件约束：<strong>每个线程最多只能执行 2 次全局显存读（Global Reads）和 1 次全局显存写（Global Writes）</strong>。</p>
+<p>参考规格 <code>conv_spec</code>、常量定义与核函数骨架（与原仓库 <code>GPU_puzzlers.py</code> 完全一致）：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">conv_spec</span>(<span class="hljs-params">a, b</span>):
+    out = np.zeros(*a.shape)
+    <span class="hljs-built_in">len</span> = b.shape[<span class="hljs-number">0</span>]
+    <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(a.shape[<span class="hljs-number">0</span>]):
+        out[i] = <span class="hljs-built_in">sum</span>([a[i + j] * b[j] <span class="hljs-keyword">for</span> j <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(<span class="hljs-built_in">len</span>) <span class="hljs-keyword">if</span> i + j &lt; a.shape[<span class="hljs-number">0</span>]])
+    <span class="hljs-keyword">return</span> out
+
+
+MAX_CONV = <span class="hljs-number">4</span>
+TPB = <span class="hljs-number">8</span>
+TPB_MAX_CONV = TPB + MAX_CONV
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">conv_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, b, a_size, b_size</span>) -&gt; <span class="hljs-literal">None</span>:
+        i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
+        local_i = cuda.threadIdx.x
+
+        <span class="hljs-comment"># FILL ME IN (roughly 17 lines)</span>
+
+    <span class="hljs-keyword">return</span> call
+</code></pre>
+<p>本题包含两组由浅入深的测试用例（单 Block 非满载 vs 双 Block 跨界滑窗）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">测试用例</th>
+<th style="text-align:left">名称</th>
+<th style="text-align:left"><code>a_size</code> / <code>b_size</code></th>
+<th style="text-align:left">输入向量 <code>a</code> / <code>b</code></th>
+<th style="text-align:left"><code>blockspergrid</code></th>
+<th style="text-align:left"><code>threadsperblock</code></th>
+<th style="text-align:left">核心考察点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Test 1</strong></td>
+<td style="text-align:left"><code>1D Conv (Simple)</code></td>
+<td style="text-align:left"><code>SIZE = 6</code>, <code>CONV = 3</code></td>
+<td style="text-align:left"><code>np.arange(6)</code>, <code>np.arange(3)</code></td>
+<td style="text-align:left"><code>Coord(1, 1)</code></td>
+<td style="text-align:left"><code>Coord(8, 1)</code></td>
+<td style="text-align:left">单 Block 内有 <code>2</code> 个越界空转线程（<code>i = 6, 7</code>），且末端位置 <code>i = 4, 5</code> 窗口右侧越界截断</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Test 2</strong></td>
+<td style="text-align:left"><code>1D Conv (Full)</code></td>
+<td style="text-align:left"><code>a_size = 15</code>, <code>b_size = 4</code></td>
+<td style="text-align:left"><code>np.arange(15)</code>, <code>np.arange(4)</code></td>
+<td style="text-align:left"><code>Coord(2, 1)</code></td>
+<td style="text-align:left"><code>Coord(8, 1)</code></td>
+<td style="text-align:left">双 Block 跨界：Block 0 的尾部线程 <code>i = 5, 6, 7</code> 必须读取属于 Block 1 域的 <code>a[8], a[9], a[10]</code>（Halo 区）；Block 1 末端 <code>i = 15</code> 越界保护</td>
+</tr>
+</tbody>
+</table></div>
+<pre><code class="hljs language-python"><span class="hljs-comment"># Test 1: 1D Conv (Simple)</span>
+SIZE = <span class="hljs-number">6</span>
+CONV = <span class="hljs-number">3</span>
+out = np.zeros(SIZE)
+a = np.arange(SIZE)
+b = np.arange(CONV)
+problem = CudaProblem(
+    <span class="hljs-string">&quot;1D Conv (Simple)&quot;</span>, conv_test, [a, b], out, [SIZE, CONV],
+    Coord(<span class="hljs-number">1</span>, <span class="hljs-number">1</span>), Coord(TPB, <span class="hljs-number">1</span>), spec=conv_spec,
+)
+
+<span class="hljs-comment"># Test 2: 1D Conv (Full)</span>
+out = np.zeros(<span class="hljs-number">15</span>)
+a = np.arange(<span class="hljs-number">15</span>)
+b = np.arange(<span class="hljs-number">4</span>)
+problem = CudaProblem(
+    <span class="hljs-string">&quot;1D Conv (Full)&quot;</span>, conv_test, [a, b], out, [<span class="hljs-number">15</span>, <span class="hljs-number">4</span>],
+    Coord(<span class="hljs-number">2</span>, <span class="hljs-number">1</span>), Coord(TPB, <span class="hljs-number">1</span>), spec=conv_spec,
+)
+</code></pre>
+<h3 id="原版可视化图解">原版可视化图解</h3>
+<p>对比 Test 1 与 Test 2 的线程块与数组拓扑结构：Test 1 只有一个 <code>Block 0 0</code>，8 个线程覆盖长度为 6 的输入 <code>a</code>；Test 2 启动了 <code>Block 0 0</code> 与 <code>Block 1 0</code> 两个线程块，输入 <code>a</code> 长度为 15、卷积核 <code>b</code> 长度为 4。</p>
+<figure class="book-figure"><img src="../assets/images/gpu/gpu_puzzle_11_1d_convolution_c50_1.svg" alt="Puzzle 11 Test 1（1D Conv Simple）：单 Block（TPB=8）处理长度 6 的向量 a 与长度 3 的卷积核 b" loading="lazy" /><figcaption>Puzzle 11 Test 1（1D Conv Simple）：单 Block（TPB=8）处理长度 6 的向量 a 与长度 3 的卷积核 b</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/gpu/gpu_puzzle_11_1d_convolution_c53_1.svg" alt="Puzzle 11 Test 2（1D Conv Full）：双 Block（blockspergrid=(2,1), TPB=8）处理长度 15 的向量 a 与长度 4 的卷积核 b" loading="lazy" /><figcaption>Puzzle 11 Test 2（1D Conv Full）：双 Block（blockspergrid=(2,1), TPB=8）处理长度 15 的向量 a 与长度 4 的卷积核 b</figcaption></figure>
+<h3 id="halo-边界加载与访存预算数学推导">Halo 边界加载与访存预算数学推导</h3>
+<div class="formula-card"><div class="box-label">数学规格 · 窗口覆盖区间与 Halo 尺寸</div>
+<p>对于输出位置 $i \in [0, N_a - 1]$（其中 $N_a = \text{a\_size}, K = \text{b\_size} \le \text{MAX\_CONV}$），卷积输出定义为：</p>
+<p>\[\text{out}[i] = \sum_{j=0}^{K-1} \mathbf{1}[i + j < N_a] \cdot a[i + j] \cdot b[j]\]</p>
+<p>考虑第 $B = \text{cuda.blockIdx.x}$ 个 Block，其起始全局坐标为 $g_0 = B \cdot \text{TPB}$，负责计算输出下标区间 $[g_0,\, g_0 + \text{TPB} - 1]$。该 Block 内所有线程在滑窗过程中访问到的最大 <code>a</code> 下标为：</p>
+<p>\[i_{\max} + (K - 1) = (g_0 + \text{TPB} - 1) + (K - 1) = g_0 + \text{TPB} + K - 2\]</p>
+<p>因此，该 Block 的共享内存缓存 <code>shared_a</code> 至少需要容纳连续的：</p>
+<p>\[L_{\text{tile}} = \text{TPB} + K - 1 \le \text{TPB} + \text{MAX\_CONV} - 1 < \text{TPB\_MAX\_CONV}\]</p>
+<p>个元素，其中：</p>
+<ul>
+<li><strong>主数据区（Interior）</strong>：<code>shared_a[0 .. TPB - 1]</code> 对应全局 $a[g_0 .. g_0 + \text{TPB} - 1]$，共 $\text{TPB}$ 个元素；</li>
+<li><strong>右侧光晕区（Right Halo）</strong>：<code>shared_a[TPB .. TPB + K - 2]</code> 对应全局 $a[g_0 + \text{TPB} .. g_0 + \text{TPB} + K - 2]$，共 $K - 1$ 个元素。</li>
+</ul>
+</div>
+<h4>为什么不能让前 <code>b_size</code> 个线程同时加载 <code>b</code> 和 Halo？</h4>
+<p>题目给出了一条极为关键的访存约束：<strong>每个线程最多 2 次全局显存读（Global Reads）</strong>。我们来核算单个 Block 内的全局数据加载总量：</p>
+<ul>
+<li><code>a</code> 的主数据区：$\text{TPB} = 8$ 个元素（每线程恰好 1 次读取 <code>a[i]</code>）；</li>
+<li>卷积核 <code>b</code>：$K \le 4$ 个元素；</li>
+<li><code>a</code> 的右侧 Halo 区：$K - 1 \le 3$ 个元素。</li>
+</ul>
+<p>如果直接写 <code>if local_i &lt; b_size:</code> 同时读取 <code>b[local_i]</code> 和 <code>a[i + TPB]</code>，那么线程 <code>local_i = 0, 1, 2</code> 将各自执行 <strong>3 次全局读</strong>（<code>a[i]</code> + <code>b[local_i]</code> + <code>a[i + TPB]</code>），违反题目 2 读上限！</p>
+<div class="intuition-box"><div class="box-label">硬件负载切分 · 互斥线程分组实现严格 2 次全局读</div>
+<p>将额外加载任务拆分给<strong>互不相交</strong>的两组线程：</p>
+<ol>
+<li>
+<p><strong>头部线程组</strong> <code>local_i &lt; b_size</code>（下标集合 $\{0, \dots, K-1\} \subseteq \{0, 1, 2, 3\}$）：在加载完 <code>a[i]</code> 后，负责加载卷积核 <code>shared_b[local_i] = b[local_i]</code>（共 2 次全局读）。</p>
+</li>
+<li>
+<p><strong>尾部线程组</strong> <code>local_i &gt;= TPB - (b_size - 1)</code>（下标集合 $\{\text{TPB} - K + 1, \dots, \text{TPB} - 1\} \subseteq \{5, 6, 7\}$）：在加载完 <code>a[i]</code> 后，向右平移 <code>halo = b_size - 1</code> 格，负责加载光晕区：</p>
+<p>\[\text{shared\_a}[\text{local\_i} + (K - 1)] = a[i + (K - 1)]\]</p>
+<p>当 $K = 4, \text{TPB} = 8$ 时，<code>local_i</code> $\in \{5, 6, 7\}$ 恰好映射到 <code>shared_a[8, 9, 10]</code> 和全局 <code>a[g_0 + 8, g_0 + 9, g_0 + 10]</code>（共 2 次全局读）！</p>
+</li>
+</ol>
+<p>两组线程互不相交的充要条件为：</p>
+<p>\[(K - 1) < \text{TPB} - (K - 1) \iff 2K - 1 \le \text{TPB}\]</p>
+<p>由于本题 <code>MAX_CONV = 4</code>、<code>TPB = 8</code>，有 $2 \times 4 - 1 = 7 \le 8$，因此<strong>在所有合法 <code>b_size</code> 下，两组线程绝对不相交</strong>，全块任意线程的全局读次数上限恒为 <strong>2</strong>！</p>
+</div>
+<details class="problem-details"><summary>思路提示（先思考再展开）</summary><div class="details-body"><ol>
+<li><strong>静态声明两块共享内存</strong>：利用题干给定的编译期常量 <code>TPB_MAX_CONV</code> 与 <code>MAX_CONV</code>，分别申请 <code>shared_a = cuda.shared.array(TPB_MAX_CONV, numba.float32)</code> 与 <code>shared_b = cuda.shared.array(MAX_CONV, numba.float32)</code>。</li>
+<li><strong>三段并行加载（均在同一个 <code>syncthreads()</code> 之前）</strong>：
+<ul>
+<li>主体加载：若 <code>i &lt; a_size</code>，加载 <code>shared_a[local_i] = a[i]</code>。</li>
+<li>核加载：若 <code>local_i &lt; b_size</code>，加载 <code>shared_b[local_i] = b[local_i]</code>。</li>
+<li>光晕加载：令 <code>halo = b_size - 1</code>。若 <code>local_i &gt;= TPB - halo</code> 且 <code>i + halo &lt; a_size</code>，加载 <code>shared_a[local_i + halo] = a[i + halo]</code>。</li>
+</ul>
+</li>
+<li><strong>无条件屏障同步</strong>：在所有 <code>if</code> 之外调用 <code>cuda.syncthreads()</code>，确保所有线程对 <code>shared_a</code>（含 Halo 区）和 <code>shared_b</code> 的写入对整个 Block 可见。</li>
+<li><strong>纯片上卷积累加</strong>：若 <code>i &lt; a_size</code>，在本地寄存器 <code>acc = 0.0</code> 中循环 <code>for j in range(b_size):</code>，仅当 <code>i + j &lt; a_size</code> 时累加 <code>shared_a[local_i + j] * shared_b[j]</code>，最后一次性写回 <code>out[i] = acc</code>。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>完整参考题解与逐行剖析</summary><div class="details-body"><pre><code class="hljs language-python">MAX_CONV = <span class="hljs-number">4</span>
+TPB = <span class="hljs-number">8</span>
+TPB_MAX_CONV = TPB + MAX_CONV
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">conv_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, b, a_size, b_size</span>) -&gt; <span class="hljs-literal">None</span>:
+        i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
+        local_i = cuda.threadIdx.x
+
+        <span class="hljs-comment"># 1. 静态分配共享内存（容量必须是编译期常量）</span>
+        shared_a = cuda.shared.array(TPB_MAX_CONV, numba.float32)
+        shared_b = cuda.shared.array(MAX_CONV, numba.float32)
+
+        <span class="hljs-comment"># 2. 每个有效线程加载主数据区（最多 1 次全局读）</span>
+        <span class="hljs-keyword">if</span> i &lt; a_size:
+            shared_a[local_i] = a[i]
+
+        <span class="hljs-comment"># 3. 头部线程 [0, b_size - 1] 协作加载卷积核 b（该组累计 2 次全局读）</span>
+        <span class="hljs-keyword">if</span> local_i &lt; b_size:
+            shared_b[local_i] = b[local_i]
+
+        <span class="hljs-comment"># 4. 尾部线程 [TPB - (b_size - 1), TPB - 1] 协作加载右侧 Halo 区</span>
+        <span class="hljs-comment">#    与头部线程严格互斥，因此该组累计也只有 2 次全局读</span>
+        halo = b_size - <span class="hljs-number">1</span>
+        <span class="hljs-keyword">if</span> local_i &gt;= TPB - halo <span class="hljs-keyword">and</span> i + halo &lt; a_size:
+            shared_a[local_i + halo] = a[i + halo]
+
+        <span class="hljs-comment"># 5. 块内全体线程无条件屏障同步，确保 shared_a 与 shared_b 加载完毕</span>
+        cuda.syncthreads()
+
+        <span class="hljs-comment"># 6. 纯片上共享内存滑窗计算，零额外全局显存读取</span>
+        <span class="hljs-keyword">if</span> i &lt; a_size:
+            acc = <span class="hljs-number">0.0</span>
+            <span class="hljs-keyword">for</span> j <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(b_size):
+                <span class="hljs-keyword">if</span> i + j &lt; a_size:
+                    acc += shared_a[local_i + j] * shared_b[j]
+            out[i] = acc
+
+    <span class="hljs-keyword">return</span> call
+</code></pre>
+<p><strong>逐行正确性与边界覆盖证明：</strong></p>
+<ul>
+<li><strong>Test 1（<code>a_size = 6, b_size = 3, TPB = 8</code>, Block 0）</strong>：
+<ul>
+<li>主数据区：线程 <code>0..5</code> 加载 <code>a[0..5]</code> 到 <code>shared_a[0..5]</code>；线程 <code>6, 7</code> 因 <code>i &gt;= 6</code> 跳过。</li>
+<li>核加载：线程 <code>0, 1, 2</code> 加载 <code>b[0..2]</code> 到 <code>shared_b[0..2]</code>。</li>
+<li>Halo 加载：<code>halo = 2</code>，<code>local_i &gt;= 6</code> 选中线程 <code>6, 7</code>，但 <code>i + 2</code> 为 <code>8, 9 &gt;= 6</code>，守卫条件拦截越界读取。</li>
+<li>计算阶段：线程 <code>4</code>（<code>i = 4</code>）仅累加 <code>j = 0, 1</code>（<code>4+2=6</code> 被 <code>i + j &lt; a_size</code> 拦截）；最终输出 <code>[5, 8, 11, 14, 5, 0]</code>，与 <code>conv_spec</code> 完全一致。</li>
+</ul>
+</li>
+<li><strong>Test 2（<code>a_size = 15, b_size = 4, TPB = 8</code>, Block 0 &amp; Block 1）</strong>：
+<ul>
+<li><strong>Block 0</strong>（$g_0 = 0$）：主数据区加载 <code>shared_a[0..7] = a[0..7]</code>；头部线程 <code>0..3</code> 加载 <code>shared_b[0..3] = b[0..3]</code>；尾部线程 <code>5, 6, 7</code> 满足 <code>local_i &gt;= 5</code> 且 <code>i + 3</code> 为 <code>8, 9, 10 &lt; 15</code>，准确写入 <code>shared_a[8..10] = a[8..10]</code>。线程 <code>local_i = 7</code> 计算 <code>j = 0..3</code> 时读取 <code>shared_a[7..10]</code>，全部已就绪。</li>
+<li><strong>Block 1</strong>（$g_0 = 8$）：主数据区中线程 <code>0..6</code> 加载 <code>shared_a[0..6] = a[8..14]</code>，线程 <code>7</code>（<code>i = 15</code>）跳过；Halo 加载中 <code>i + 3</code> 为 <code>16, 17, 18 &gt;= 15</code>，全部安全跳过；线程 <code>local_i = 4, 5, 6</code>（<code>i = 12, 13, 14</code>）的越界项由 <code>if i + j &lt; a_size:</code> 过滤，不会读取未初始化的 <code>shared_a[7..10]</code>。</li>
+</ul>
+</li>
+<li><strong>访存评分验证</strong>：任意线程最多执行 <strong>2 次 Global Reads</strong>（主加载 1 次 + 核或 Halo 1 次）与 <strong>1 次 Global Write</strong>（<code>out[i] = acc</code>），共享内存读次数最多为 $2 \times \text{b\_size} = 8$ 次（片上 SRAM 延迟极低）。</li>
+</ul>
+</div></details>
+<h3 id="常见踩坑点与硬件性能洞察">常见踩坑点与硬件性能洞察</h3>
+<ul>
+<li><strong>踩坑 1：同一批线程兼职加载 <code>b</code> 和 Halo，导致 Global Reads 飙升至 3 次</strong>
+<ul>
+<li>若写成 <code>if local_i &lt; b_size: shared_b[local_i] = b[local_i]; shared_a[local_i + TPB] = a[i + TPB]</code>，线程 <code>0..b_size-1</code> 会产生 3 次全局显存读，而线程 <code>b_size..TPB-1</code> 只产生 1 次全局显存读，既违反题目预算，又在 Warp 内造成访存事务不均衡。</li>
+</ul>
+</li>
+<li><strong>踩坑 2：忘记在计算循环中判断 <code>if i + j &lt; a_size:</code>（或未对越界槽位清零）</strong>
+<ul>
+<li>CUDA 的 <code>cuda.shared.array</code> <strong>不会自动初始化为 0</strong>，其内容是上一轮驻留在该 SM 上的 Block 遗留的脏数据。如果不写 <code>if i + j &lt; a_size:</code>，就必须在加载阶段把所有越界位置显式写 <code>0.0</code>（包括主数据区 <code>i &gt;= a_size</code> 和 Halo 区 <code>i + halo &gt;= a_size</code>），否则末尾几个输出元素会被垃圾值污染。</li>
+</ul>
+</li>
+<li><strong>硬件性能洞察（合并访存与零 Bank 冲突）</strong>：
+<ul>
+<li><strong>100% 合并访存（Coalesced Global Access）</strong>：主加载 <code>a[i]</code>、核加载 <code>b[local_i]</code> 与尾部 Halo 加载 <code>a[i + halo]</code> 均由连续线程号访问连续全局显存地址，每个 Warp 的访问请求都能合并为最少数量的 128B L1/L2 Cache Line 事务。</li>
+<li><strong>零 Shared Memory Bank 冲突</strong>：在计算循环的第 <code>j</code> 步中，Warp 内所有线程同时读取同一地址 <code>shared_b[j]</code>，触发 NVIDIA Shared Memory 的<strong>硬件广播（Broadcast）机制</strong>，零冲突；同时线程 <code>local_i</code> 读取 <code>shared_a[local_i + j]</code>，步长为 1，32 个连续线程均匀命中 32 个不同 Bank（<code>(local_i + j) % 32</code>），同样零冲突。</li>
+<li><strong>HBM 带宽缩减倍率</strong>：朴素全局卷积每个线程需从 HBM 读取 $2K$ 个浮点数；引入 Shared Memory + Halo 后，全块仅需读取 $\text{TPB} + 2K - 1$ 个浮点数。当 $\text{TPB} \gg K$（例如实际工程中 <code>TPB = 256, K = 7</code>）时，HBM 读取流量下降约 $2K \approx 14\times$。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="puzzle-12prefix-sum共享内存并行树形规约与前缀和">Puzzle 12：Prefix Sum（共享内存并行树形规约与前缀和）</h2>
+<h3 id="原题规格与约束-2">原题规格与约束</h3>
+<p>题目要求实现一个对向量 <code>a</code> 求和的核函数并将结果写入 <code>out</code>：当 <code>a</code> 的长度大于单 Block 线程数 <code>TPB</code> 时，<strong>每个 Block 仅输出自己所辖分块的局部总和</strong>，写入 <code>out[cuda.blockIdx.x]</code>。</p>
+<p>与 Puzzle 10（Dot Product，由 0 号线程串行循环累加 <code>TPB</code> 个共享内存元素）不同，本题要求在共享内存中采用<strong>并行树形归约（Parallel Tree Reduction / Prefix Sum Up-Sweep）</strong>：每一轮将剩余活跃元素数量减半，在 $O(\log_2 \text{TPB})$ 轮内完成全块求和。</p>
+<p>参考规格 <code>sum_spec</code> 与核函数骨架（与原仓库 <code>GPU_puzzlers.py</code> 完全一致）：</p>
+<pre><code class="hljs language-python">TPB = <span class="hljs-number">8</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_spec</span>(<span class="hljs-params">a</span>):
+    out = np.zeros((a.shape[<span class="hljs-number">0</span>] + TPB - <span class="hljs-number">1</span>) // TPB)
+    <span class="hljs-keyword">for</span> j, i <span class="hljs-keyword">in</span> <span class="hljs-built_in">enumerate</span>(<span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, a.shape[-<span class="hljs-number">1</span>], TPB)):
+        out[j] = a[i : i + TPB].<span class="hljs-built_in">sum</span>()
+    <span class="hljs-keyword">return</span> out
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, size: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        cache = cuda.shared.array(TPB, numba.float32)
+        i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
+        local_i = cuda.threadIdx.x
+        <span class="hljs-comment"># FILL ME IN (roughly 12 lines)</span>
+
+    <span class="hljs-keyword">return</span> call
+</code></pre>
+<p>本题同样包含两组测试用例（恰好整除 vs 尾部不足一整块）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">测试用例</th>
+<th style="text-align:left">名称</th>
+<th style="text-align:left"><code>SIZE</code></th>
+<th style="text-align:left"><code>TPB</code></th>
+<th style="text-align:left"><code>blockspergrid</code></th>
+<th style="text-align:left"><code>threadsperblock</code></th>
+<th style="text-align:left">期望输出 <code>out</code></th>
+<th style="text-align:left">核心考察点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Test 1</strong></td>
+<td style="text-align:left"><code>Sum (Simple)</code></td>
+<td style="text-align:left"><code>8</code></td>
+<td style="text-align:left"><code>8</code></td>
+<td style="text-align:left"><code>Coord(1, 1)</code></td>
+<td style="text-align:left"><code>Coord(8, 1)</code></td>
+<td style="text-align:left"><code>[28.0]</code></td>
+<td style="text-align:left">单 Block 满载，$\log_2 8 = 3$ 轮并行树形累加</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Test 2</strong></td>
+<td style="text-align:left"><code>Sum (Full)</code></td>
+<td style="text-align:left"><code>15</code></td>
+<td style="text-align:left"><code>8</code></td>
+<td style="text-align:left"><code>Coord(2, 1)</code></td>
+<td style="text-align:left"><code>Coord(8, 1)</code></td>
+<td style="text-align:left"><code>[28.0, 77.0]</code></td>
+<td style="text-align:left">Block 1 的 <code>local_i = 7</code>（<code>i = 15 &gt;= size</code>）必须向 <code>cache[7]</code> 填入加法幺元 <strong><code>0.0</code></strong>，且全块同步不可死锁</td>
+</tr>
+</tbody>
+</table></div>
+<pre><code class="hljs language-python"><span class="hljs-comment"># Test 1: Sum (Simple)</span>
+SIZE = <span class="hljs-number">8</span>
+out = np.zeros(<span class="hljs-number">1</span>)
+inp = np.arange(SIZE)
+problem = CudaProblem(
+    <span class="hljs-string">&quot;Sum (Simple)&quot;</span>, sum_test, [inp], out, [SIZE],
+    Coord(<span class="hljs-number">1</span>, <span class="hljs-number">1</span>), Coord(TPB, <span class="hljs-number">1</span>), spec=sum_spec,
+)
+
+<span class="hljs-comment"># Test 2: Sum (Full)</span>
+SIZE = <span class="hljs-number">15</span>
+out = np.zeros(<span class="hljs-number">2</span>)
+inp = np.arange(SIZE)
+problem = CudaProblem(
+    <span class="hljs-string">&quot;Sum (Full)&quot;</span>, sum_test, [inp], out, [SIZE],
+    Coord(<span class="hljs-number">2</span>, <span class="hljs-number">1</span>), Coord(TPB, <span class="hljs-number">1</span>), spec=sum_spec,
+)
+</code></pre>
+<h3 id="原版可视化图解-2">原版可视化图解</h3>
+<figure class="book-figure"><img src="../assets/images/gpu/gpu_puzzle_12_prefix_sum_c58_1.svg" alt="Puzzle 12 Test 1（Sum Simple）：单 Block（TPB=8）对 8 元素向量 a 执行块内树形规约并输出至 out 第 0 槽位" loading="lazy" /><figcaption>Puzzle 12 Test 1（Sum Simple）：单 Block（TPB=8）对 8 元素向量 a 执行块内树形规约并输出至 out 第 0 槽位</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/gpu/gpu_puzzle_12_prefix_sum_c61_1.svg" alt="Puzzle 12 Test 2（Sum Full）：双 Block（blockspergrid=(2,1), TPB=8）分别规约前 8 个与后 7 个元素，各自输出至对应块槽位" loading="lazy" /><figcaption>Puzzle 12 Test 2（Sum Full）：双 Block（blockspergrid=(2,1), TPB=8）分别规约前 8 个与后 7 个元素，各自输出至对应块槽位</figcaption></figure>
+<h3 id="交互模拟步长翻倍树形规约逐轮演进">交互模拟：步长翻倍树形规约逐轮演进</h3>
+<p>点击下方交互模拟器中的「下一步 / 上一步」，观察 8 个共享内存槽位如何在 $\log_2(8) = 3$ 轮 <code>stride = 1, 2, 4</code> 同步后汇聚出整块总和：</p>
+<div class="interactive-widget" data-widget="pz-prefix-scan"></div>
+<h3 id="并行树形规约复杂度与索引数学推导">并行树形规约复杂度与索引数学推导</h3>
+<div class="formula-card"><div class="box-label">复杂度对比 · 串行累加 vs 并行二叉树规约</div>
+<p>设单 Block 包含 $P = \text{TPB} = 2^k$ 个线程，需计算 $\sum_{t=0}^{P-1} \text{cache}[t]$：</p>
+<ul>
+<li><strong>串行规约（Puzzle 10 做法）</strong>：仅由 <code>local_i == 0</code> 的 1 个线程循环 $P-1$ 次。
+<ul>
+<li><strong>关键路径深度（Step Complexity / Span）</strong>：$D_{\text{serial}} = P - 1 = O(\text{TPB})$；</li>
+<li><strong>总工作量（Work）</strong>：$W_{\text{serial}} = P - 1 = O(\text{TPB})$；</li>
+<li><strong>硬件利用率</strong>：其余 $P - 1$ 个线程完全空转。</li>
+</ul>
+</li>
+<li><strong>并行树形规约（Puzzle 12 做法）</strong>：在第 $r \in \{0, 1, \dots, k-1\}$ 轮令步长 $s = 2^r$，由 $P / 2^{r+1}$ 个活跃线程并行完成配对加法，随后执行一次 <code>cuda.syncthreads()</code>。
+<ul>
+<li>
+<p><strong>关键路径深度（Span）</strong>：</p>
+<p>\[D_{\text{parallel}} = \log_2 P = O(\log \text{TPB})\]</p>
+</li>
+<li>
+<p><strong>总工作量（Work）</strong>：</p>
+<p>\[W_{\text{parallel}} = \sum_{r=0}^{\log_2 P - 1} \frac{P}{2^{r+1}} = \frac{P}{2} + \frac{P}{4} + \dots + 1 = P - 1 = O(\text{TPB})\]</p>
+</li>
+</ul>
+</li>
+</ul>
+<p>并行树形规约是<strong>工作量最优（Work-Efficient）</strong>的：它在不增加任何额外浮点加法的前提下，将计算深度从线性 $O(\text{TPB})$ 压缩为对数 $O(\log \text{TPB})$。例如当 $\text{TPB} = 1024$ 时，同步步数仅需 $\log_2 1024 = 10$ 步（而非 1023 步）。</p>
+</div>
+<h4>两种等价的 <code>stride = 1, 2, 4, ...</code> 索引方向</h4>
+<p>给定 <code>stride = 1, 2, 4, ..., TPB // 2</code>，树形规约可按左对齐或右对齐（Blelloch Up-Sweep）两种方向编写：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">方案</th>
+<th style="text-align:left">每轮活跃线程条件</th>
+<th style="text-align:left">更新公式</th>
+<th style="text-align:left">最终块总和落点</th>
+<th style="text-align:left">特点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>左对齐树规约</strong></td>
+<td style="text-align:left"><code>local_i % (2 * stride) == 0</code></td>
+<td style="text-align:left"><code>cache[local_i] += cache[local_i + stride]</code></td>
+<td style="text-align:left"><code>cache[0]</code></td>
+<td style="text-align:left">与原题树状图方向一致，由 <code>local_i == 0</code> 写回 <code>out[blockIdx.x]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>右对齐树规约（Blelloch Up-Sweep）</strong></td>
+<td style="text-align:left"><code>(local_i + 1) % (2 * stride) == 0</code></td>
+<td style="text-align:left"><code>cache[local_i] += cache[local_i - stride]</code></td>
+<td style="text-align:left"><code>cache[TPB - 1]</code></td>
+<td style="text-align:left">与上方交互模拟器完全一致，且中间节点直接保留后续 Blelloch Down-Sweep 所需的全部局部子树和</td>
+</tr>
+</tbody>
+</table></div>
+<h4>关键边界推导：越界槽位为何必须显式补 <code>0.0</code>？</h4>
+<p>在 Test 2（<code>SIZE = 15, TPB = 8</code>）中，Block 1 覆盖全局坐标 $i \in [8, 15]$，其中线程 <code>local_i = 7</code> 对应 $i = 15 \ge \text{size}$。</p>
+<p>在第一轮 <code>stride = 1</code> 时，线程 <code>local_i = 6</code> 会执行 <code>cache[6] += cache[7]</code>（左对齐）或线程 <code>local_i = 7</code> 执行 <code>cache[7] += cache[6]</code>（右对齐）。若线程 <code>local_i = 7</code> 未将 <code>cache[7]</code> 初始化为加法单位元 <code>0.0</code>，规约结果就会混入共享内存的未初始化残留值。因此加载阶段必须写成：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">if</span> i &lt; size:
+    cache[local_i] = a[i]
+<span class="hljs-keyword">else</span>:
+    cache[local_i] = <span class="hljs-number">0.0</span>
+cuda.syncthreads()
+</code></pre>
+<details class="problem-details"><summary>思路提示（先思考再展开）</summary><div class="details-body"><ol>
+<li><strong>带零填充的共享内存加载</strong>：所有线程都必须写入 <code>cache[local_i]</code>——有效线程（<code>i &lt; size</code>）读入 <code>a[i]</code>，越界线程写入 <code>0.0</code>；随后无条件调用 <code>cuda.syncthreads()</code>。</li>
+<li><strong>倍增步长规约循环</strong>：初始化 <code>stride = 1</code>，当 <code>stride &lt; TPB</code> 时循环：
+<ul>
+<li>仅当当前线程是本轮配对的左端点（<code>local_i % (2 * stride) == 0</code>）时，执行 <code>cache[local_i] += cache[local_i + stride]</code>。（若采用右对齐 Blelloch 风格，则条件为 <code>(local_i + 1) % (2 * stride) == 0</code>，执行 <code>cache[local_i] += cache[local_i - stride]</code>。）</li>
+<li><strong>关键红线</strong>：<code>cuda.syncthreads()</code> 必须写在 <code>if</code> 之外、循环体之内！否则跳过 <code>if</code> 的线程永远无法到达屏障，引发全块死锁。</li>
+<li>更新 <code>stride *= 2</code>。</li>
+</ul>
+</li>
+<li><strong>单线程写回块总和</strong>：循环结束后，由 <code>local_i == 0</code> 将 <code>cache[0]</code> 写入 <code>out[cuda.blockIdx.x]</code>（右对齐版本则写入 <code>cache[TPB - 1]</code>）。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>完整参考题解与逐行剖析</summary><div class="details-body"><h4>方案 A：左对齐步长翻倍树形规约（匹配原题图示）</h4>
+<pre><code class="hljs language-python">TPB = <span class="hljs-number">8</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_test</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, size: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        cache = cuda.shared.array(TPB, numba.float32)
+        i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
+        local_i = cuda.threadIdx.x
+
+        <span class="hljs-comment"># 1. 加载至共享内存，越界槽位显式补加法幺元 0.0</span>
+        <span class="hljs-keyword">if</span> i &lt; size:
+            cache[local_i] = a[i]
+        <span class="hljs-keyword">else</span>:
+            cache[local_i] = <span class="hljs-number">0.0</span>
+        cuda.syncthreads()
+
+        <span class="hljs-comment"># 2. 并行树形规约：stride = 1, 2, 4（共 log2(TPB) 轮）</span>
+        stride = <span class="hljs-number">1</span>
+        <span class="hljs-keyword">while</span> stride &lt; TPB:
+            <span class="hljs-keyword">if</span> local_i % (<span class="hljs-number">2</span> * stride) == <span class="hljs-number">0</span>:
+                cache[local_i] += cache[local_i + stride]
+            <span class="hljs-comment"># 必须放在 if 外部！确保 Block 内全部 TPB 个线程共同抵达屏障</span>
+            cuda.syncthreads()
+            stride *= <span class="hljs-number">2</span>
+
+        <span class="hljs-comment"># 3. 归约结果汇聚在 cache[0]，由 0 号线程写回对应 Block 的输出槽位</span>
+        <span class="hljs-keyword">if</span> local_i == <span class="hljs-number">0</span>:
+            out[cuda.blockIdx.x] = cache[<span class="hljs-number">0</span>]
+
+    <span class="hljs-keyword">return</span> call
+</code></pre>
+<h4>方案 B：右对齐 Blelloch Up-Sweep 写法（匹配交互模拟器）</h4>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_test_blelloch_upsweep</span>(<span class="hljs-params">cuda</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">call</span>(<span class="hljs-params">out, a, size: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        cache = cuda.shared.array(TPB, numba.float32)
+        i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
+        local_i = cuda.threadIdx.x
+
+        cache[local_i] = a[i] <span class="hljs-keyword">if</span> i &lt; size <span class="hljs-keyword">else</span> <span class="hljs-number">0.0</span>
+        cuda.syncthreads()
+
+        stride = <span class="hljs-number">1</span>
+        <span class="hljs-keyword">while</span> stride &lt; TPB:
+            <span class="hljs-keyword">if</span> (local_i + <span class="hljs-number">1</span>) % (<span class="hljs-number">2</span> * stride) == <span class="hljs-number">0</span>:
+                cache[local_i] += cache[local_i - stride]
+            cuda.syncthreads()
+            stride *= <span class="hljs-number">2</span>
+
+        <span class="hljs-keyword">if</span> local_i == TPB - <span class="hljs-number">1</span>:
+            out[cuda.blockIdx.x] = cache[TPB - <span class="hljs-number">1</span>]
+
+    <span class="hljs-keyword">return</span> call
+</code></pre>
+<p><strong>Test 2（<code>SIZE = 15, TPB = 8</code>）Block 1 执行轨迹（方案 A）：</strong></p>
+<ul>
+<li><strong>加载后</strong>：<code>cache = [8, 9, 10, 11, 12, 13, 14, 0]</code>（<code>local_i = 7</code> 补 <code>0.0</code>）</li>
+<li><strong><code>stride = 1</code></strong>（线程 <code>0, 2, 4, 6</code> 活跃）：<code>cache[0]=17, cache[2]=21, cache[4]=25, cache[6]=14</code></li>
+<li><strong><code>stride = 2</code></strong>（线程 <code>0, 4</code> 活跃）：<code>cache[0]=17+21=38, cache[4]=25+14=39</code></li>
+<li><strong><code>stride = 4</code></strong>（线程 <code>0</code> 活跃）：<code>cache[0]=38+39=77</code></li>
+<li><strong>写回</strong>：<code>out[1] = 77.0</code>；同时 Block 0 独立写回 <code>out[0] = 28.0</code>。</li>
+</ul>
+</div></details>
+<h3 id="进阶延伸从块内求和到完整多-block-blelloch-前缀和2-pass-scan">进阶延伸：从块内求和到完整多 Block Blelloch 前缀和（2-Pass Scan）</h3>
+<p>Puzzle 12 实际上完成了并行前缀和（Prefix Sum / Scan）算法的前半程——<strong>Up-Sweep（上行规约）</strong>。如果要对任意长度 $N \gg \text{TPB}$ 的数组计算每个位置的完整前缀和：</p>
+<ul>
+<li><strong>Exclusive Scan（独占前缀和）</strong>：$y_i = \sum_{k=0}^{i-1} a_k$（规定 $y_0 = 0$）；</li>
+<li><strong>Inclusive Scan（包含前缀和）</strong>：$z_i = \sum_{k=0}^{i} a_k = y_i + a_i$。</li>
+</ul>
+<p>工程中标准的 <strong>Work-Efficient Blelloch Scan</strong> 通过「块内上行 + 块内下行」与「跨块两阶段扫描」实现：</p>
+<div class="algorithm"><p><strong>算法 · 单 Block Blelloch Exclusive Scan（$2 \log_2 \text{TPB}$ 步）</strong></p>
+<ol>
+<li><strong>Up-Sweep（上行树形规约）</strong>：与方案 B 完全一致，<code>stride = 1, 2, ..., TPB // 2</code>，结束后 <code>cache[TPB - 1]</code> 保存整块总和 $S_B$。</li>
+<li><strong>保存块总和并置根节点为 0</strong>：
+<ul>
+<li>将整块总和写入辅助数组 <code>block_sums[blockIdx.x] = cache[TPB - 1]</code>；</li>
+<li>由 <code>local_i == TPB - 1</code> 置 <code>cache[TPB - 1] = 0.0</code>，并执行 <code>cuda.syncthreads()</code>。</li>
+</ul>
+</li>
+<li><strong>Down-Sweep（下行传播与交换累加）</strong>：<code>stride = TPB // 2</code> 递减折半至 <code>1</code>：<pre><code class="hljs language-python"><span class="hljs-keyword">while</span> stride &gt; <span class="hljs-number">0</span>:
+    <span class="hljs-keyword">if</span> (local_i + <span class="hljs-number">1</span>) % (<span class="hljs-number">2</span> * stride) == <span class="hljs-number">0</span>:
+        t = cache[local_i - stride]          <span class="hljs-comment"># 左子树原局部和</span>
+        cache[local_i - stride] = cache[local_i]      <span class="hljs-comment"># 左子树继承当前前缀偏移</span>
+        cache[local_i] = cache[local_i] + t           <span class="hljs-comment"># 右子树累加左子树总和</span>
+    cuda.syncthreads()
+    stride //= <span class="hljs-number">2</span>
+</code></pre>
+循环结束后，<code>cache[local_i]</code> 即为该块内的 <strong>Exclusive Prefix Sum</strong>；若需 <strong>Inclusive Prefix Sum</strong>，只需再加回原始元素 <code>a[i]</code> 即可（例如对模拟器数组 <code>[2, 1, 3, 4, 1, 2, 5, 1]</code>，Exclusive Scan 为 <code>[0, 2, 3, 6, 10, 11, 13, 18]</code>，Inclusive Scan 为 <code>[2, 3, 6, 10, 11, 13, 18, 19]</code>）。</li>
+</ol>
+</div>
+<p>当数组横跨 $M = \lceil N / \text{TPB} \rceil$ 个 Block 时，由于 CUDA 不支持跨 Block 的任意全局同步，通常拆分为<strong>三步（2-Pass Scan + Uniform Add）</strong>：</p>
+<ol>
+<li><strong>Kernel 1（局部扫描）</strong>：每个 Block 独立运行 Blelloch Scan，将局部前缀和写入 <code>out</code>，同时把各自总和 $S_0, S_1, \dots, S_{M-1}$ 写入长度为 $M$ 的 <code>block_sums</code> 数组（这正是 Puzzle 12 输出的数组！）。</li>
+<li><strong>Kernel 2（块和扫描）</strong>：对长度为 $M$ 的 <code>block_sums</code> 执行一次 Exclusive Scan，得到每个 Block 之前的全局累计偏移 $O_b = \sum_{k=0}^{b-1} S_k$（若 $M > \text{TPB}$，递归套用同一过程即可）。</li>
+<li><strong>Kernel 3（统一加偏移）</strong>：第 $b$ 个 Block 的所有线程并行执行 <code>out[i] += O_b</code>，一步得到全局精确的完整前缀和。</li>
+</ol>
+<h3 id="常见踩坑点与硬件性能洞察warp-分化与-shared-memory-bank-冲突">常见踩坑点与硬件性能洞察：Warp 分化与 Shared Memory Bank 冲突</h3>
+<p>Puzzle 12 展示的步长翻倍代码逻辑清晰，但在大规模 GPU（例如 <code>TPB = 256</code> 或 <code>512</code>、Warp 宽度 = 32）上隐藏着两个经典的硬件微架构瓶颈：</p>
+<div class="compare-grid"><div class="compare-card"><h4>陷阱 1 · 交错寻址导致的 Warp 分化</h4>
+<p>在 <code>if local_i % (2 * stride) == 0:</code> 中，活跃线程是交错分布的（<code>0, 2, 4, ...</code> $\to$ <code>0, 4, 8, ...</code>）。即使活跃线程比例降到 $1/2$、$1/4$ 甚至 $1/16$，<strong>每个 32 线程的 Warp 内依然有活跃线程与休眠线程混居</strong>，导致所有 Warp 都不能提前退休，SIMT 执行掩码利用率随轮次指数级下跌。</p>
+</div>
+<div class="compare-card"><h4>陷阱 2 · 跨步访问引发的 Bank 冲突</h4>
+<p>若为了避免分支分化，把索引改写成紧凑线程号 <code>idx = 2 * stride * local_i</code>（<code>local_i &lt; TPB // (2 * stride)</code>），虽然活跃线程变得连续了，但访问步长变成 $2 \cdot \text{stride}$。由于 Shared Memory 由 32 个 4 字节宽的 Bank 组成，当 <code>stride = 1</code> 时步长为 2（2-way Bank Conflict）；当 <code>stride = 16</code> 时所有线程同时命中 Bank 0，退化为 <strong>32-way 串行化冲突</strong>！</p>
+</div></div>
+<h4>生产级 CUDA 优化：顺序寻址（Sequential Addressing）</h4>
+<p>在单纯求块总和（Reduction，不需要保留 Blelloch 下行树）的场景中，NVIDIA 官方经典优化是将步长<strong>从大到小折半</strong>（<code>stride = TPB // 2</code> 递减至 <code>1</code>）：</p>
+<pre><code class="hljs language-python">stride = TPB // <span class="hljs-number">2</span>
+<span class="hljs-keyword">while</span> stride &gt; <span class="hljs-number">0</span>:
+    <span class="hljs-keyword">if</span> local_i &lt; stride:
+        cache[local_i] += cache[local_i + stride]
+    cuda.syncthreads()
+    stride //= <span class="hljs-number">2</span>
+</code></pre>
+<p>为什么仅仅改变步长方向就能同时消灭两大硬件瓶颈？</p>
+<ol>
+<li><strong>消除 Warp 内分支分化</strong>：活跃线程始终是连续区间 <code>[0, stride - 1]</code>。当 <code>TPB = 256</code>、<code>stride = 128</code> 时，Warp 0–3 全员执行、Warp 4–7 全员跳过（0 分化）；当 <code>stride = 32</code> 时，仅剩 Warp 0 全员满载执行。</li>
+<li><strong>彻底消除 Shared Memory Bank 冲突</strong>：在任意一轮中，连续线程 <code>local_i = 0, 1, ..., 31</code> 读取 <code>cache[local_i]</code> 与 <code>cache[local_i + stride]</code>，相邻线程地址步长恒为 <strong>1</strong>，精准命中 32 个互不冲突的 Bank。</li>
+<li><strong>更进一步的工程演进（Warp Shuffle）</strong>：当 <code>stride &lt; 32</code> 时，所有剩余活跃线程已全部位于 Warp 0 内。现代 CUDA 核函数在此阶段甚至不再读写共享内存或调用 <code>syncthreads()</code>，而是改用寄存器级指令 <code>__shfl_down_sync</code> 直接在 Warp 寄存器文件间完成最后 5 轮规约。</li>
+</ol>
+<h4>致命同步踩坑：<code>cuda.syncthreads()</code> 绝不可放在条件分支内</h4>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 错误示范：导致硬件死锁（Deadlock）！</span>
+<span class="hljs-keyword">if</span> local_i % (<span class="hljs-number">2</span> * stride) == <span class="hljs-number">0</span>:
+    cache[local_i] += cache[local_i + stride]
+    cuda.syncthreads()  <span class="hljs-comment"># 奇数线程永远不会执行到此行，偶数线程永久阻塞等待！</span>
+</code></pre>
+<p><code>cuda.syncthreads()</code> 对应 PTX 层的 <code>bar.sync 0</code> 指令，要求<strong>同一 Thread Block 内的全部活跃线程</strong>到达同一屏障计数后才放行。无论是在加载阶段写成 <code>if i &lt; size: ... cuda.syncthreads()</code>（Test 2 中 Block 1 的 <code>local_i = 7</code> 会跳过屏障），还是在规约循环的 <code>if</code> 内部调用 <code>cuda.syncthreads()</code>，在真实 GPU 上都会直接触发未定义行为或永久死锁。</p>
+<div class="takeaway"><p><strong>本章核心硬件规律总结：</strong></p>
+<ol>
+<li><strong>Halo 光晕缓存（P11）</strong>：跨 Block 滑窗算子必须在 Shared Memory 尾部多缓存 <code>K - 1</code> 个跨界元素；通过<strong>互斥线程分组</strong>分别加载卷积核与 Halo，可将每线程全局显存读严格控制在 2 次。</li>
+<li><strong>对数深度并行规约（P12）</strong>：通过 <code>stride</code> 倍增或折半的二叉树结构，将块内求深度从 $O(\text{TPB})$ 降至 $O(\log \text{TPB})$ 且保持 $O(\text{TPB})$ 工作量最优；越界槽位必须显式填充加法单位元 <code>0.0</code>，且 <code>cuda.syncthreads()</code> 必须位于无条件执行路径上。</li>
+<li><strong>微架构优化原则</strong>：尽量让活跃线程连续（降低 Warp 分化）且相邻线程访问连续地址（保证合并访存与零 Shared Memory Bank 冲突）。</li>
+</ol>
+</div>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../gpu-p8-p10-shared/"><span class="pager-dir">← 上一章 (Part 3)</span><span class="pager-title">GPU P8–P10：共享内存归约</span></a>
+        <a class="pager-card next" href="../gpu-p13-p14-axis-matmul/"><span class="pager-dir">下一章 (Part 5) →</span><span class="pager-title">GPU P13–P14：轴归约与矩阵乘</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#puzzle-111d-convolution一维卷积与-halo-边界加载">Puzzle 11：1D Convolution（一维卷积与 Halo 边界加载）</a></li><li class="toc-h3"><a href="#原题规格与约束">原题规格与约束</a></li><li class="toc-h3"><a href="#原版可视化图解">原版可视化图解</a></li><li class="toc-h3"><a href="#halo-边界加载与访存预算数学推导">Halo 边界加载与访存预算数学推导</a></li><li class="toc-h3"><a href="#常见踩坑点与硬件性能洞察">常见踩坑点与硬件性能洞察</a></li><li class="toc-h2"><a href="#puzzle-12prefix-sum共享内存并行树形规约与前缀和">Puzzle 12：Prefix Sum（共享内存并行树形规约与前缀和）</a></li><li class="toc-h3"><a href="#原题规格与约束-2">原题规格与约束</a></li><li class="toc-h3"><a href="#原版可视化图解-2">原版可视化图解</a></li><li class="toc-h3"><a href="#交互模拟步长翻倍树形规约逐轮演进">交互模拟：步长翻倍树形规约逐轮演进</a></li><li class="toc-h3"><a href="#并行树形规约复杂度与索引数学推导">并行树形规约复杂度与索引数学推导</a></li><li class="toc-h3"><a href="#进阶延伸从块内求和到完整多-block-blelloch-前缀和2-pass-scan">进阶延伸：从块内求和到完整多 Block Blelloch 前缀和（2-Pass Scan）</a></li><li class="toc-h3"><a href="#常见踩坑点与硬件性能洞察warp-分化与-shared-memory-bank-冲突">常见踩坑点与硬件性能洞察：Warp 分化与 Shared Memory Bank 冲突</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

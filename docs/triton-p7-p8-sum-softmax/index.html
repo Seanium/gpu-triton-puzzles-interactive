@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Triton Puzzles 7–8：Long Sum 与 Long Softmax · GPU & Triton Puzzles 交互精学版</title>
+  <meta name="description" content="超长序列维度循环分块归约、安全减最大值与 Online Softmax 数值稳定推导" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">GPU × Triton Puzzles<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">GPU-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">Triton-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/gpu-triton-puzzles-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与执行模型</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>双轨题库全景地图</span></a>
+<div class="sidebar-group-title">GPU Puzzles (CUDA 线程级 14 题)</div>
+<a class="nav-link" href="../gpu-p1-p4-threads/"><span class="nav-part">P1</span><span>GPU P1–P4：线程与越界</span></a>
+<a class="nav-link" href="../gpu-p5-p7-blocks/"><span class="nav-part">P2</span><span>GPU P5–P7：广播与分块</span></a>
+<a class="nav-link" href="../gpu-p8-p10-shared/"><span class="nav-part">P3</span><span>GPU P8–P10：共享内存归约</span></a>
+<a class="nav-link" href="../gpu-p11-p12-conv-scan/"><span class="nav-part">P4</span><span>GPU P11–P12：卷积与前缀和</span></a>
+<a class="nav-link" href="../gpu-p13-p14-axis-matmul/"><span class="nav-part">P5</span><span>GPU P13–P14：轴归约与矩阵乘</span></a>
+<div class="sidebar-group-title">Triton Puzzles (Block 级 12 题)</div>
+<a class="nav-link" href="../triton-p1-p4-blocks/"><span class="nav-part">P6</span><span>Triton P1–P4：块级寻址</span></a>
+<a class="nav-link" href="../triton-p5-p6-fused-bwd/"><span class="nav-part">P7</span><span>Triton P5–P6：融合与反向</span></a>
+<a class="nav-link active" href="../triton-p7-p8-sum-softmax/"><span class="nav-part">P8</span><span>Triton P7–P8：长规约与Softmax</span></a>
+<a class="nav-link" href="../triton-p9-flashattn/"><span class="nav-part">P9</span><span>Triton P9：FlashAttention</span></a>
+<a class="nav-link" href="../triton-p10-conv2d/"><span class="nav-part">P10</span><span>Triton P10：2D 卷积核</span></a>
+<a class="nav-link" href="../triton-p11-p12-matmul-quant/"><span class="nav-part">P11</span><span>Triton P11–P12：MatMul与量化</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 8 · 26 题交互精学版</div>
+        <h1 class="chapter-title">Triton Puzzles 7–8：Long Sum 与 Long Softmax</h1>
+        <p class="chapter-subtitle">超长序列维度循环分块归约、安全减最大值与 Online Softmax 数值稳定推导</p>
+        <div class="chapter-meta">
+          <span>原仓库：<a href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">srush/GPU-Puzzles ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">srush/Triton-Puzzles ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>在前六道 Triton 题中，每个 Program（对应 GPU 上的一个 Thread Block）只执行<strong>单次</strong> <code>tl.load</code> 与 <code>tl.store</code>，将一块固定大小的数据映射到输出张量。然而在实际深度学习算子中，规约轴（Reduction Axis，如序列长度 $T$、词表大小 $V$ 或特征维度 $D$）往往远大于单次可加载到片上 SRAM / 寄存器中的块大小 <code>B1</code>。</p>
+<p>本章的 <strong>Puzzle 7（Long Sum）</strong> 与 <strong>Puzzle 8（Long Softmax）</strong> 引入了 Triton 编程中最核心的结构范式：<strong>在单个 Program 内部通过分块循环（Chunked Loop）沿长轴流式规约</strong>，并在此基础上完整推导出支撑现代 FlashAttention 的核心数学工具——<strong>Online Softmax 在线重缩放算法</strong>。</p>
+<div class="guide-hero-grid"><div class="guide-card accent-blue"><div class="guide-card-title">从单块映射到流式规约</div>
+<p>用 <code>pid_0</code> 切分批次轴 <code>N0</code>，在 Program 内部通过 <code>for t in tl.range(0, T, B1):</code> 沿长轴 <code>T</code> 分片扫描并累积片上状态，规避跨 Block 全局同步。</p>
+</div>
+<div class="guide-card accent-amber"><div class="guide-card-title">掩码填充值的代数语义</div>
+<p>规约算子的 <code>other=</code> 绝非随手填 <code>0.0</code>：求和必须填加法单位元 <code>0.0</code>，而 Softmax 必须填 $-\infty$，同时满足 $\max$ 单位元与 $\exp(-\infty)=0$。</p>
+</div>
+<div class="guide-card accent-green"><div class="guide-card-title">Online Softmax 2-Pass 压缩</div>
+<p>借助动态最大值重缩放恒等式 $l_{\text{new}} = l_{\text{old}} e^{m_{\text{old}} - m_{\text{new}}} + \sum e^{x - m_{\text{new}}}$，将安全 Softmax 从 3 遍 HBM 读取压缩为 2 遍。</p>
+</div></div>
+<hr>
+<h2 id="puzzle-7long-sum超长行规约求和">Puzzle 7：Long Sum（超长行规约求和）</h2>
+<h3 id="原题规格与约束">原题规格与约束</h3>
+<p>本关要求对一个二维批次矩阵 $x \in \mathbb{R}^{N_0 \times T}$ 沿列方向（即长度为 $T$ 的序列轴）求和，输出长度为 $N_0$ 的一维向量 $z$：</p>
+<p>\[z_i = \sum_{j=0}^{T-1} x_{i, j} \qquad \text{for } i = 0, \dots, N_0 - 1\]</p>
+<p>原题的 PyTorch 参考规范（<code>sum_spec</code>）、Kernel 签名与测试启动参数如下：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_spec</span>(<span class="hljs-params">x: Float32[Tensor, <span class="hljs-string">&quot;4 200&quot;</span>]</span>) -&gt; Float32[Tensor, <span class="hljs-string">&quot;4&quot;</span>]:
+    <span class="hljs-keyword">return</span> x.<span class="hljs-built_in">sum</span>(<span class="hljs-number">1</span>)
+
+<span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_kernel</span>(<span class="hljs-params">x_ptr, z_ptr, N0, N1, T, B0: tl.constexpr, B1: tl.constexpr</span>):
+    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> add implementation</span>
+    <span class="hljs-keyword">return</span>
+
+test(sum_kernel, sum_spec, B={<span class="hljs-string">&quot;B0&quot;</span>: <span class="hljs-number">1</span>, <span class="hljs-string">&quot;B1&quot;</span>: <span class="hljs-number">32</span>}, nelem={<span class="hljs-string">&quot;N0&quot;</span>: <span class="hljs-number">4</span>, <span class="hljs-string">&quot;N1&quot;</span>: <span class="hljs-number">32</span>, <span class="hljs-string">&quot;T&quot;</span>: <span class="hljs-number">200</span>})
+</code></pre>
+<p>结合测试框架 <code>test()</code> 的启动逻辑，本关的关键硬件网格与约束参数如下表所示：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">参数 / 维度</th>
+<th style="text-align:left">数值 / 表达式</th>
+<th style="text-align:left">含义与硬件映射</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">输入 <code>x</code> 形状与步长</td>
+<td style="text-align:left"><code>(4, 200)</code>，行主序连续</td>
+<td style="text-align:left">行步长 $\text{stride}_0 = T = 200$，列步长 $\text{stride}_1 = 1$</td>
+</tr>
+<tr>
+<td style="text-align:left">输出 <code>z</code> 形状</td>
+<td style="text-align:left"><code>(4,)</code></td>
+<td style="text-align:left">每行规约为 1 个 FP32 标量</td>
+</tr>
+<tr>
+<td style="text-align:left">分块参数 <code>B</code></td>
+<td style="text-align:left"><code>B0 = 1</code>, <code>B1 = 32</code></td>
+<td style="text-align:left">每个 Program 负责 <code>B0</code> 行；每次迭代沿 <code>T</code> 加载 <code>B1</code> 列</td>
+</tr>
+<tr>
+<td style="text-align:left">网格 <code>grid</code></td>
+<td style="text-align:left"><code>(cdiv(4, 1), cdiv(32, 32), 1) = (4, 1, 1)</code></td>
+<td style="text-align:left">仅沿 <code>axis=0</code> 启动 4 个并行 Program（<code>pid_0</code> $\in \{0, 1, 2, 3\}$）</td>
+</tr>
+<tr>
+<td style="text-align:left">占位参数 <code>N1 = 32</code></td>
+<td style="text-align:left"><code>cdiv(N1, B1) = 1</code></td>
+<td style="text-align:left">仅供 <code>test()</code> 保持 <code>grid[1]=1</code> 且不覆盖 <code>B1</code>，Kernel 内部实际沿 <code>T=200</code> 循环</td>
+</tr>
+<tr>
+<td style="text-align:left">迭代次数</td>
+<td style="text-align:left">$\lceil T / B_1 \rceil = \lceil 200 / 32 \rceil = 7$</td>
+<td style="text-align:left">前 6 块满载 32 元素，第 7 块 <code>[192, 224)</code> 仅前 8 个有效</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="原版可视化图解">原版可视化图解</h3>
+<figure class="book-figure"><img src="../assets/images/triton/triton_puzzle_7_long_sum_c32_0.png" alt="Triton Puzzle 7 原版图解：每个 Program 负责矩阵 x 中的 B0 行（同一编号 1/2/3 的蓝色块），沿行内用虚线分块 B1 依次循环读取并规约为右侧绿色向量 z 中的对应元素" loading="lazy" /><figcaption>Triton Puzzle 7 原版图解：每个 Program 负责矩阵 x 中的 B0 行（同一编号 1/2/3 的蓝色块），沿行内用虚线分块 B1 依次循环读取并规约为右侧绿色向量 z 中的对应元素</figcaption></figure>
+<p>观察上图中的边框语义：</p>
+<ul>
+<li><strong>实线蓝色块（左列 1、2、3）</strong>代表不同的并行 Program（由 <code>tl.program_id(0)</code> 区分），它们被 GPU 调度器分发到不同 SM 上并发执行。</li>
+<li><strong>同行内的虚线蓝色块</strong>全部标注相同的编号（1、1、1 等），表示它们由<strong>同一个 Program</strong> 在 <code>for</code> 循环的不同迭代中依次加载到片上寄存器中累加，无需任何跨 Block 通信或原子操作（<code>tl.atomic_add</code>）。</li>
+<li><strong>右侧绿色列向量</strong>表示循环结束后，每个 Program 将最终规约得到的 <code>B0</code> 个标量一次性写回全局显存 <code>z_ptr</code>。</li>
+</ul>
+<h3 id="索引内存与分块累加推导">索引、内存与分块累加推导</h3>
+<div class="formula-card"><div class="box-label">核心推导 · 2D 指针网格、双维掩码与分块迭代</div>
+<p>设当前 Program 编号为 <code>pid_0 = tl.program_id(0)</code>。虽然测试中 <code>B0 = 1</code>，但良好的 Triton 习惯是按任意 2 的幂次 <code>B0</code> 编写通用二维索引：</p>
+<ol>
+<li><strong>行坐标与行掩码</strong>（循环外计算一次即可）：</li>
+</ol>
+<p>\[\text{off}_0 = \text{pid}_0 \cdot B_0 + [0, 1, \dots, B_0 - 1] \in \mathbb{Z}^{B_0}, \qquad \text{mask}_0 = (\text{off}_0 < N_0)\]</p>
+<ol start="2">
+<li><strong>第 $k$ 次循环迭代（$t = k \cdot B_1 \in \{0, 32, 64, 96, 128, 160, 192\}$）的列坐标与列掩码</strong>：</li>
+</ol>
+<p>\[\text{off}_1(t) = t + [0, 1, \dots, B_1 - 1] \in \mathbb{Z}^{B_1}, \qquad \text{mask}_1(t) = (\text{off}_1(t) < T)\]</p>
+<ol start="3">
+<li><strong>二维行主序线性偏移与联合掩码</strong>（广播构造 <code>(B0, B1)</code> 网格）：</li>
+</ol>
+<p>\[\text{off}(t) = \text{off}_0[:, \text{None}] \cdot T + \text{off}_1(t)[\text{None}, :] \in \mathbb{Z}^{B_0 \times B_1}\]</p>
+<p>\[\text{mask}(t) = \text{mask}_0[:, \text{None}] \land \text{mask}_1(t)[\text{None}, :] \in \{\text{False}, \text{True}\}^{B_0 \times B_1}\]</p>
+<ol start="4">
+<li><strong>分块加载与累加不变式</strong>：
+对最后一个分块 $t = 192$，<code>off_1</code> 覆盖 $[192, 223]$，其中 $[200, 223]$ 越界（共 24 个槽位）。调用 <code>tl.load(x_ptr + off, mask=mask, other=0.0)</code> 后，越界位置被确定性地置为加法单位元 $0.0$，从而保证：</li>
+</ol>
+<p>\[\sum_{t \in \{0, B_1, \dots\}} \sum_{c=0}^{B_1-1} \tilde{x}_{i, t+c} = \sum_{j=0}^{T-1} x_{i, j} + \underbrace{\sum_{j=T}^{\lceil T/B_1 \rceil B_1 - 1} 0.0}_{=0} = z_i\]</p>
+</div>
+<div class="intuition-box"><div class="box-label">硬件直觉 · 为什么要把累加器放在寄存器里，而非多启 Block 用原子加？</div>
+<p>如果沿 $T$ 方向额外切分 <code>grid[1] = cdiv(T, B1)</code> 个 Program，就必须使用 <code>tl.atomic_add</code> 往同一个 <code>z_ptr[i]</code> 竞争写入。全局显存原子加会引发严重的 L2 Cache 串行化争用，且浮点加法不满足结合律会导致非确定性舍入误差。而单个 Program 内循环累加将中间状态 <code>acc</code> 完全留在 <strong>SM 寄存器文件（Register File）</strong>中，每行只产生<strong>一次</strong>最终 HBM 写回，延迟最低且结果完全确定。</p>
+</div>
+<h3 id="分步提示">分步提示</h3>
+<details class="problem-details"><summary>思路提示（先思考再展开）</summary><div class="details-body"><ol>
+<li><strong>确定并行轴与循环轴</strong>：<code>pid_0 = tl.program_id(0)</code> 决定当前 Program 处理哪些行（<code>off_0</code>），而长度为 <code>T</code> 的列轴由 <code>for t in tl.range(0, T, B1):</code> 逐块推进。</li>
+<li><strong>注意行步长</strong>：<code>x</code> 的形状是 <code>(N0, T)</code>，因此二维偏移中行索引乘的步长是 <strong><code>T</code></strong>，千万不要误乘成签名里的占位参数 <code>N1</code>！</li>
+<li><strong>初始化累加器</strong>：在循环前初始化 <code>acc = tl.zeros((B0,), dtype=tl.float32)</code>（或二维累加器 <code>tl.zeros((B0, B1), dtype=tl.float32)</code>）。</li>
+<li><strong>正确设置 <code>other</code></strong>：在 <code>tl.load</code> 中务必传入 <code>other=0.0</code>，防止尾块 <code>[200, 224)</code> 读入垃圾值污染求和结果。</li>
+<li><strong>规约与写回</strong>：对每个 <code>(B0, B1)</code> 分块沿 <code>axis=1</code> 做 <code>tl.sum(..., axis=1)</code> 降维到 <code>(B0,)</code>，循环结束后用 <code>tl.store(z_ptr + off_0, acc, mask=mask_0)</code> 写回。</li>
+</ol>
+</div></details>
+<h3 id="完整参考题解与逐行剖析">完整参考题解与逐行剖析</h3>
+<details class="problem-details"><summary>完整参考题解与逐行剖析</summary><div class="details-body"><p>下面给出两种等价且 100% 通过验证的写法：<strong>方案 A（逐块规约）</strong>结构直观，直接衔接 Puzzle 8 的在线规约模式；<strong>方案 B（先二维寄存器累加、循环后单次规约）</strong>在真实 GPU 上指令开销更低。</p>
+<p><strong>方案 A：逐块 <code>tl.sum</code> 规约（直观基线）</strong></p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_kernel</span>(<span class="hljs-params">x_ptr, z_ptr, N0, N1, T, B0: tl.constexpr, B1: tl.constexpr</span>):
+    pid_0 = tl.program_id(<span class="hljs-number">0</span>)
+
+    <span class="hljs-comment"># 1. 计算当前 Program 负责的行偏移与行边界掩码，shape: (B0,)</span>
+    off_0 = pid_0 * B0 + tl.arange(<span class="hljs-number">0</span>, B0)
+    mask_0 = off_0 &lt; N0
+
+    <span class="hljs-comment"># 2. 在寄存器中初始化每行的标量累加器，shape: (B0,)</span>
+    acc = tl.zeros((B0,), dtype=tl.float32)
+
+    <span class="hljs-comment"># 3. 沿序列轴 T 以步长 B1 分块流式扫描</span>
+    <span class="hljs-keyword">for</span> t <span class="hljs-keyword">in</span> tl.<span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, T, B1):
+        off_1 = t + tl.arange(<span class="hljs-number">0</span>, B1)                <span class="hljs-comment"># shape: (B1,)</span>
+        mask_1 = off_1 &lt; T                          <span class="hljs-comment"># shape: (B1,)</span>
+
+        <span class="hljs-comment"># 构造 (B0, B1) 的二维内存偏移与联合掩码（行步长为 T）</span>
+        off = off_0[:, <span class="hljs-literal">None</span>] * T + off_1[<span class="hljs-literal">None</span>, :]   <span class="hljs-comment"># shape: (B0, B1)</span>
+        mask = mask_0[:, <span class="hljs-literal">None</span>] &amp; mask_1[<span class="hljs-literal">None</span>, :]    <span class="hljs-comment"># shape: (B0, B1)</span>
+
+        <span class="hljs-comment"># 越界槽位必须填充加法单位元 0.0</span>
+        x = tl.load(x_ptr + off, mask=mask, other=<span class="hljs-number">0.0</span>)
+        <span class="hljs-comment"># 沿列轴 (axis=1) 块内规约得到 (B0,) 并累加到 acc</span>
+        acc += tl.<span class="hljs-built_in">sum</span>(x, axis=<span class="hljs-number">1</span>)
+
+    <span class="hljs-comment"># 4. 循环结束后，将最终行和一次性写回 z_ptr，shape: (B0,)</span>
+    tl.store(z_ptr + off_0, acc, mask=mask_0)
+</code></pre>
+<p><strong>方案 B：二维寄存器分块累加 + 循环外单次 <code>tl.sum</code>（GPU 性能更优）</strong></p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">sum_kernel_opt</span>(<span class="hljs-params">x_ptr, z_ptr, N0, N1, T, B0: tl.constexpr, B1: tl.constexpr</span>):
+    pid_0 = tl.program_id(<span class="hljs-number">0</span>)
+    off_0 = pid_0 * B0 + tl.arange(<span class="hljs-number">0</span>, B0)
+    mask_0 = off_0 &lt; N0
+
+    <span class="hljs-comment"># 保持 (B0, B1) 二维累加器，循环内部仅执行纯向量 FADD</span>
+    acc = tl.zeros((B0, B1), dtype=tl.float32)
+    <span class="hljs-keyword">for</span> t <span class="hljs-keyword">in</span> tl.<span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, T, B1):
+        off_1 = t + tl.arange(<span class="hljs-number">0</span>, B1)
+        mask_1 = off_1 &lt; T
+        off = off_0[:, <span class="hljs-literal">None</span>] * T + off_1[<span class="hljs-literal">None</span>, :]
+        mask = mask_0[:, <span class="hljs-literal">None</span>] &amp; mask_1[<span class="hljs-literal">None</span>, :]
+        x = tl.load(x_ptr + off, mask=mask, other=<span class="hljs-number">0.0</span>)
+        acc += x
+
+    <span class="hljs-comment"># 离开循环后仅执行一次跨线程 Warp Shuffle 树规约</span>
+    z = tl.<span class="hljs-built_in">sum</span>(acc, axis=<span class="hljs-number">1</span>)
+    tl.store(z_ptr + off_0, z, mask=mask_0)
+</code></pre>
+<p><strong>逐行剖析要点</strong>：</p>
+<ul>
+<li><code>for t in tl.range(0, T, B1):</code> 是 Triton 3.x 的标准循环原语（支持软件流水线参数 <code>num_stages</code>）；若在旧版 Triton 2.x 解释器中运行，等价于 Python 内置的 <code>range(0, T, B1)</code>。</li>
+<li>每次迭代 <code>t</code> 的取值依次为 <code>0, 32, 64, 96, 128, 160, 192</code>。在末次迭代 <code>t = 192</code> 时，<code>off_1</code> 为 <code>[192, ..., 223]</code>，<code>mask_1</code> 仅前 8 项为 <code>True</code>，其余 24 项被 <code>other=0.0</code> 安全清零。</li>
+<li>对比方案 A 与方案 B：方案 A 在 7 次循环中触发了 7 次 <code>tl.sum</code>（每次底层都会展开为 $\log_2(32) = 5$ 步 Warp Shuffle 指令 <code>SHFL.DOWN</code>）；方案 B 将循环内变为纯逐元素 <code>FADD</code>，只在循环结束后触发 <strong>1 次</strong>跨通道规约，且对超长序列的分块求和（Blocked Summation）在数值误差上也显著优于顺序累加。</li>
+</ul>
+</div></details>
+<h3 id="常见踩坑点与硬件性能洞察">常见踩坑点与硬件性能洞察</h3>
+<ol>
+<li><strong>误用 <code>N1</code> 替代 <code>T</code> 作为行步长或掩码边界</strong>：原题签名为了兼容通用 <code>test()</code> 框架携带了 <code>N1 = 32</code>，但 <code>x</code> 的真实内存布局是 <code>(N0, T) = (4, 200)</code>。若误写成 <code>off_0[:, None] * N1 + off_1[None, :]</code> 或 <code>off_1 &lt; N1</code>，会直接读取错位行并在 <code>32</code> 处截断整个序列。</li>
+<li><strong>遗漏 <code>other=0.0</code> 导致未定义行为</strong>：在 Triton 中不指定 <code>other</code> 时，被 mask 掉的寄存器元素内容是未定义的（在真实 GPU 上会保留旧寄存器中的脏数据），累加后必然破坏结果。</li>
+<li><strong>合并访存（Memory Coalescing）分析</strong>：<code>off_1</code> 在最内层维度连续递增（步长为 1），因此每个 Warp 的 32 个线程在单次 <code>tl.load</code> 中访问连续的 $32 \times 4 = 128\text{ B}$ 地址区间，恰好命中一条完整的 GPU L1/L2 Cache Line，达到 100% 合并访存效率。</li>
+<li><strong>硬件瓶颈定性</strong>：本算子的算术强度（Arithmetic Intensity）仅为 $\frac{1\text{ FLOP}}{4\text{ Bytes}} = 0.25\text{ FLOP/Byte}$，属于典型的 <strong>HBM 带宽受限（Memory-Bound）</strong>算子；实际工程中通常会增大 <code>B1</code>（如 <code>1024</code> 或 <code>2048</code>）以提升指令级并行（ILP）与内存延迟隐藏能力。</li>
+</ol>
+<hr>
+<h2 id="puzzle-8long-softmax超长序列在线-softmax">Puzzle 8：Long Softmax（超长序列在线 Softmax）</h2>
+<h3 id="原题规格与约束-2">原题规格与约束</h3>
+<p>本关要求对二维 Logits 矩阵 $x \in \mathbb{R}^{N_0 \times T}$ 逐行计算数值稳定的 Softmax，输出与输入同形状的概率矩阵 $z \in \mathbb{R}^{N_0 \times T}$：</p>
+<p>\[z_{i, j} = \text{softmax}(x_{i, 0}, \dots, x_{i, T-1})_j = \frac{\exp(x_{i, j} - m_i)}{\sum_{k=0}^{T-1} \exp(x_{i, k} - m_i)}, \qquad m_i = \max_{0 \le k < T} x_{i, k}\]</p>
+<p>原题给出的 PyTorch 参考规范（<code>softmax_spec</code>）、Kernel 签名、内置常量 <code>log2_e</code> 及测试调用如下：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">softmax_spec</span>(<span class="hljs-params">x: Float32[Tensor, <span class="hljs-string">&quot;4 200&quot;</span>]</span>) -&gt; Float32[Tensor, <span class="hljs-string">&quot;4 200&quot;</span>]:
+    x_max = x.<span class="hljs-built_in">max</span>(<span class="hljs-number">1</span>, keepdim=<span class="hljs-literal">True</span>)[<span class="hljs-number">0</span>]
+    x = x - x_max
+    x_exp = x.exp()
+    <span class="hljs-keyword">return</span> x_exp / x_exp.<span class="hljs-built_in">sum</span>(<span class="hljs-number">1</span>, keepdim=<span class="hljs-literal">True</span>)
+
+<span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">softmax_kernel</span>(<span class="hljs-params">x_ptr, z_ptr, N0, N1, T, B0: tl.constexpr, B1: tl.constexpr</span>):
+    pid_0 = tl.program_id(<span class="hljs-number">0</span>)
+    log2_e = <span class="hljs-number">1.44269504</span>
+    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> add implementation</span>
+    <span class="hljs-keyword">return</span>
+
+test(softmax_kernel, softmax_spec, B={<span class="hljs-string">&quot;B0&quot;</span>: <span class="hljs-number">1</span>, <span class="hljs-string">&quot;B1&quot;</span>: <span class="hljs-number">32</span>},
+     nelem={<span class="hljs-string">&quot;N0&quot;</span>: <span class="hljs-number">4</span>, <span class="hljs-string">&quot;N1&quot;</span>: <span class="hljs-number">32</span>, <span class="hljs-string">&quot;T&quot;</span>: <span class="hljs-number">200</span>})
+</code></pre>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">参数 / 约束</th>
+<th style="text-align:left">规格说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">输入 <code>x</code> 与输出 <code>z</code> 形状</td>
+<td style="text-align:left">均为 <code>(4, 200)</code>（注意：与 P7 不同，<code>z</code> 不再降维，而是完整写回 2D 矩阵）</td>
+</tr>
+<tr>
+<td style="text-align:left">启动配置</td>
+<td style="text-align:left"><code>B0 = 1</code>, <code>B1 = 32</code>, <code>N0 = 4</code>, <code>N1 = 32</code>, <code>T = 200</code>，<code>grid = (4, 1, 1)</code></td>
+</tr>
+<tr>
+<td style="text-align:left">硬件指令建议</td>
+<td style="text-align:left">推荐使用 <code>tl.exp2</code> 配合恒等式 $\exp(u) = 2^{\log_2(e) \cdot u}$，其中 <code>log2_e = 1.44269504</code></td>
+</tr>
+<tr>
+<td style="text-align:left">算法进阶要求</td>
+<td style="text-align:left">常规 Safe Softmax 需要 <strong>3 次循环</strong>；使用 Online Softmax 重缩放技巧可优化为 <strong>2 次循环</strong></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="原版可视化图解-2">原版可视化图解</h3>
+<figure class="book-figure"><img src="../assets/images/triton/triton_puzzle_8_long_softmax_c35_0.png" alt="Triton Puzzle 8 原版图解：每个 Program（编号 1/2/3）沿长度 T 以步长 B1 分块循环读取输入 x（左），并在归一化遍历后按相同分块结构写回输出矩阵 z（右）" loading="lazy" /><figcaption>Triton Puzzle 8 原版图解：每个 Program（编号 1/2/3）沿长度 T 以步长 B1 分块循环读取输入 x（左），并在归一化遍历后按相同分块结构写回输出矩阵 z（右）</figcaption></figure>
+<p>与 Puzzle 7 的图解对比，右侧输出 <code>z</code> 从一维细条变成了与 <code>x</code> 完全同构的二维虚线分块矩阵：因为整个长度为 $T$ 的行无法一次性驻留在 <code>B1</code> 大小的寄存器块中，我们必须在获得全局归一化统计量后，再次按 <code>B1</code> 分块遍历并写回每一段 <code>z</code>。</p>
+<h3 id="数值稳定性掩码语义与-online-softmax-完整推导">数值稳定性、掩码语义与 Online Softmax 完整推导</h3>
+<h4>1. 为什么朴素单遍 <code>exp(x)</code> 会灾难性溢出？</h4>
+<p>IEEE 754 浮点数的有限指数范围决定了直接计算 $\exp(x)$ 极易上溢（Overflow）为 $+\infty$：</p>
+<ul>
+<li><strong>FP32</strong>：最大有限值约为 $3.4028 \times 10^{38}$，其自然对数 $\ln(3.4028 \times 10^{38}) \approx 88.72$。只要任意一个 Logit 满足 $x_{i,j} > 88.72$，<code>exp(x)</code> 即刻变为 <code>+inf</code>，随后的归一化计算 $\frac{\infty}{\infty}$ 会直接产出 <strong><code>NaN</code></strong>，污染整行梯度与推理输出。</li>
+<li><strong>FP16</strong>：最大有限值仅为 $65504$，$\ln(65504) \approx 11.09$——在注意力打分 $Q K^\top$ 或大词表分类头中，Logit 超过 $11.1$ 几乎是常态。</li>
+</ul>
+<p>利用 Softmax 的<strong>平移不变性</strong>，对整行同时减去最大值 $m = \max_k x_k$：</p>
+<p>\[\text{softmax}(x)_j = \frac{e^{x_j - m}}{\sum_{k=0}^{T-1} e^{x_k - m}}\]</p>
+<p>此时所有指数满足 $x_j - m \le 0$，因此 $e^{x_j - m} \in (0, 1]$，<strong>上溢在数学上被彻底消除</strong>；同时至少存在一个最大值位置满足 $e^{m - m} = e^0 = 1$，保证分母 $\sum_k e^{x_k - m} \ge 1$，<strong>下溢导致的除零异常也被彻底消除</strong>。</p>
+<h4>2. 为什么 <code>tl.load</code> 的 <code>other=</code> 必须是 <code>-float(&quot;inf&quot;)</code> 而不是 <code>0.0</code>？</h4>
+<p>这是从 Puzzle 7 过渡到 Puzzle 8 时最隐蔽、最致命的错误。以末块 <code>t = 192</code>（有效索引 <code>192..199</code>，越界槽位 <code>200..223</code> 共 24 个）为例对比两种填充值：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">填充值 <code>other=</code></th>
+<th style="text-align:left">对 <code>tl.max(x, axis=1)</code> 的影响</th>
+<th style="text-align:left">对指数和 $\sum e^{x - m}$ 的影响</th>
+<th style="text-align:left">结果正确性</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong><code>other=0.0</code>（错误！）</strong></td>
+<td style="text-align:left">若整行或当前块所有有效值均为负数（例如 <code>[-0.4, -0.1]</code>），最大值会被错误拉高为 <code>0.0</code></td>
+<td style="text-align:left"><strong>必然出错</strong>：即使有效值全为正（设 $m=0.4$），24 个越界槽位会计算 $e^{0.0 - 0.4} \approx 0.6703$，向分母凭空注入 $24 \times 0.6703 \approx 16.09$ 的虚假质量！</td>
+<td style="text-align:left"><strong>完全错误</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>other=-float(&quot;inf&quot;)</code>（正确）</strong></td>
+<td style="text-align:left">$-\infty$ 是 $\max$ 运算的单位元：$\max(a, -\infty) = a$</td>
+<td style="text-align:left">对任意有限 $m$，$(-\infty) - m = -\infty$，而 $\exp(-\infty) = 2^{-\infty} = 0.0$，恰好是加法单位元！</td>
+<td style="text-align:left"><strong>严格精确</strong></td>
+</tr>
+</tbody>
+</table></div>
+<h4>3. 为什么 GPU 上优先使用 <code>tl.exp2</code> 而非 <code>tl.exp</code>？</h4>
+<p>NVIDIA GPU 的特殊函数单元（SFU，Special Function Unit）在硬件电路层面原生实现的是以 2 为底的指数指令 <code>EX2</code>（PTX 中的 <code>ex2.approx.f32</code>），而非以 $e$ 为底的指数运算。利用换底公式：</p>
+<p>\[\exp(u) = e^u = \left(2^{\log_2 e}\right)^u = 2^{\log_2(e) \cdot u}, \qquad \log_2(e) \approx 1.44269504\]</p>
+<p>在 Triton 中显式调用 <code>tl.exp2(u * log2_e)</code> 可直接编译为单条乘加指令 + 单条硬件 <code>MUFU.EX2</code> 指令，避免额外的软件多项式逼近开销。注意常量 <code>1.44269504</code> 的截断误差约为 $8.9 \times 10^{-10}$，远低于 FP32 的机器精度 $\varepsilon_{\text{fp32}} \approx 1.19 \times 10^{-7}$。</p>
+<h4>4. 从 3-Pass Safe Softmax 到 2-Pass Online Softmax 的数学推导</h4>
+<p>由于 $T = 200 > B_1 = 32$，最直接的 Safe Softmax 需要对显存中的 $x$ 执行 <strong>3 遍循环（3-Pass）</strong>：</p>
+<ul>
+<li><strong>Pass 1</strong>：遍历所有块求全局行最大值 $m = \max_j x_{i, j}$；</li>
+<li><strong>Pass 2</strong>：再次遍历所有块求指数和 $l = \sum_j e^{x_{i, j} - m}$；</li>
+<li><strong>Pass 3</strong>：第三次遍历所有块，计算 $z_{i, j} = e^{x_{i, j} - m} / l$ 并写回 <code>z_ptr</code>。</li>
+</ul>
+<p>总计每行需要 $3T$ 次 HBM 读取 + $T$ 次 HBM 写入 = <strong>$4T$ 次显存访问</strong>。能否将 Pass 1 和 Pass 2 合并为单遍扫描？答案正是 Milakov &amp; Gimelshein (2018) 提出的 <strong>Online Softmax</strong>！</p>
+<div class="formula-card"><div class="box-label">核心推导 · Online Softmax 在线重缩放恒等式（2-Pass 压缩）</div>
+<p>设我们在处理完前 $k-1$ 个分块后，已在寄存器中维护了截至目前的局部最大值 $m_{\text{old}} = m^{(k-1)}$ 与以 $m_{\text{old}}$ 为基准的局部指数和：</p>
+<p>\[l_{\text{old}} = \sum_{j \in \text{tiles } 0 \dots k-1} e^{x_j - m_{\text{old}}}\]</p>
+<p>当第 $k$ 个分块 $x^{(k)}$ 加载入片上后：</p>
+<ol>
+<li><strong>更新运行最大值</strong>：先求当前块局部最大值 $m_k = \max_{j \in \text{tile } k} x_j$，再与旧最大值合并：</li>
+</ol>
+<p>\[m_{\text{new}} = \max(m_{\text{old}},\, m_k)\]</p>
+<ol start="2">
+<li><strong>基准平移重缩放（Rescaling）</strong>：利用指数的乘法分解性质（这也正是原题提示 $\exp(x_j - m) = \exp(x_j - m/2)/\exp(m/2)$ 的一般化形式）：</li>
+</ol>
+<p>\[e^{x_j - m_{\text{new}}} = e^{(x_j - m_{\text{old}}) + (m_{\text{old}} - m_{\text{new}})} = e^{x_j - m_{\text{old}}} \cdot e^{m_{\text{old}} - m_{\text{new}}}\]</p>
+<ol start="3">
+<li><strong>合并旧分母与新分块指数和</strong>：将重缩放因子 $e^{m_{\text{old}} - m_{\text{new}}}$ 提到求和号外，得到核心递推式：</li>
+</ol>
+<p>\[l_{\text{new}} = l_{\text{old}} \cdot e^{m_{\text{old}} - m_{\text{new}}} + \sum_{j \in \text{tile } k} e^{x_j - m_{\text{new}}}\]</p>
+<ol start="4">
+<li>
+<p><strong>数值安全边界证明</strong>：</p>
+<ul>
+<li>由于 $m_{\text{new}} = \max(m_{\text{old}}, m_k) \ge m_{\text{old}}$，必有 $m_{\text{old}} - m_{\text{new}} \le 0$，因此重缩放系数 $\alpha = e^{m_{\text{old}} - m_{\text{new}}} \in [0, 1]$，<strong>永远不会发生上溢</strong>！</li>
+<li><strong>首轮迭代边界检验</strong>：初始化 $m_{\text{old}} = -\infty$、$l_{\text{old}} = 0.0$。首轮加载有效块后 $m_{\text{new}}$ 为有限值，于是 $m_{\text{old}} - m_{\text{new}} = -\infty$，$\alpha = 2^{-\infty} = 0.0$，$l_{\text{old}} \cdot \alpha = 0.0 \times 0.0 = 0.0$（不会产生 <code>0 * inf = NaN</code>），结果精确退化为首块的指数和 $\sum_{j \in \text{tile } 0} e^{x_j - m_{\text{new}}}$。</li>
+</ul>
+</li>
+<li>
+<p><strong>结合 <code>exp2</code> 的最终更新方程</strong>：</p>
+</li>
+</ol>
+<p>\[\alpha = 2^{\log_2(e) \cdot (m_{\text{old}} - m_{\text{new}})}, \qquad l_{\text{new}} = l_{\text{old}} \cdot \alpha + \sum_{j \in \text{tile } k} 2^{\log_2(e) \cdot (x_j - m_{\text{new}})}\]</p>
+</div>
+<p>通过上述 Online 递推，我们只需 <strong>Pass 1</strong> 即可同时拿到精确的最终全局最大值 $m$ 与归一化分母 $l$，随后 <strong>Pass 2</strong> 再次加载各分块计算 $z_{i,j} = 2^{\log_2(e) \cdot (x_{i,j} - m)} / l$ 并写回显存。每行 HBM 访问从 $4T$ 降至 <strong>$3T$</strong>（读取量直接减少 33%）。</p>
+<p>下面的交互式模拟器直观对比了<strong>朴素 Softmax 溢出</strong>、<strong>3-Pass Safe Softmax</strong> 与 <strong>2-Pass Online Softmax 逐块重缩放</strong>的每一步数值演化过程，建议动手调节输入尺度与分块大小，观察 $m_{\text{old}} \to m_{\text{new}}$ 变化时 $l$ 如何被系数 $e^{m_{\text{old}} - m_{\text{new}}}$ 精确修正：</p>
+<div class="interactive-widget" data-widget="pz-online-softmax"></div>
+<h3 id="分步提示-2">分步提示</h3>
+<details class="problem-details"><summary>思路提示（先思考再展开）</summary><div class="details-body"><ol>
+<li><strong>先写通 3-Pass，再升级为 2-Pass</strong>：如果你是第一次接触 Online Softmax，可以先用 3 个并列的 <code>for t in tl.range(0, T, B1):</code> 循环（求 max $\to$ 求 exp sum $\to$ 归一化 store）跑通正确性，再把前两个循环合二为一。</li>
+<li><strong>状态初始化</strong>：用 <code>m = tl.full((B0,), -float(&quot;inf&quot;), dtype=tl.float32)</code> 初始化行最大值，用 <code>l = tl.zeros((B0,), dtype=tl.float32)</code> 初始化分母累加器。</li>
+<li><strong>区分 <code>tl.max</code> 与 <code>tl.maximum</code></strong>：对单个 <code>(B0, B1)</code> 张量沿轴归约用 <code>tl.max(x, axis=1)</code>；对两个 <code>(B0,)</code> 张量逐元素取较大值必须用 <strong><code>tl.maximum(m, tile_max)</code></strong>！</li>
+<li><strong>广播维度对齐</strong>：<code>x</code> 的形状是 <code>(B0, B1)</code>，而 <code>m</code>、<code>m_new</code>、<code>l</code> 的形状是 <code>(B0,)</code>，做减法与除法时必须写 <code>x - m_new[:, None]</code> 和 <code>/ l[:, None]</code>。</li>
+<li><strong>警惕重缩放符号</strong>：一定是 <code>m - m_new</code>（非正数），而不是 <code>m_new - m</code>！</li>
+</ol>
+</div></details>
+<h3 id="完整参考题解与逐行剖析-2">完整参考题解与逐行剖析</h3>
+<details class="problem-details"><summary>完整参考题解与逐行剖析</summary><div class="details-body"><p><strong>推荐解法：2-Pass Online Softmax（融合最大值与指数和归约）</strong></p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">softmax_kernel</span>(<span class="hljs-params">x_ptr, z_ptr, N0, N1, T, B0: tl.constexpr, B1: tl.constexpr</span>):
+    pid_0 = tl.program_id(<span class="hljs-number">0</span>)
+    log2_e = <span class="hljs-number">1.44269504</span>
+
+    <span class="hljs-comment"># 1. 计算当前 Program 负责的行偏移与行掩码，shape: (B0,)</span>
+    off_0 = pid_0 * B0 + tl.arange(<span class="hljs-number">0</span>, B0)
+    mask_0 = off_0 &lt; N0
+
+    <span class="hljs-comment"># 2. 初始化在线规约状态：全局运行最大值 m 与运行分母 l，shape: (B0,)</span>
+    m = tl.full((B0,), -<span class="hljs-built_in">float</span>(<span class="hljs-string">&quot;inf&quot;</span>), dtype=tl.float32)
+    l = tl.zeros((B0,), dtype=tl.float32)
+
+    <span class="hljs-comment"># 3. Pass 1：单遍流式扫描，同步求出最终的全局行最大值 m 与指数和 l</span>
+    <span class="hljs-keyword">for</span> t <span class="hljs-keyword">in</span> tl.<span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, T, B1):
+        off_1 = t + tl.arange(<span class="hljs-number">0</span>, B1)                <span class="hljs-comment"># shape: (B1,)</span>
+        mask_1 = off_1 &lt; T                          <span class="hljs-comment"># shape: (B1,)</span>
+        off = off_0[:, <span class="hljs-literal">None</span>] * T + off_1[<span class="hljs-literal">None</span>, :]   <span class="hljs-comment"># shape: (B0, B1)</span>
+        mask = mask_0[:, <span class="hljs-literal">None</span>] &amp; mask_1[<span class="hljs-literal">None</span>, :]    <span class="hljs-comment"># shape: (B0, B1)</span>
+
+        <span class="hljs-comment"># 越界元素填 -inf：保证不污染 tile_max 且 exp2(-inf) == 0.0</span>
+        x = tl.load(x_ptr + off, mask=mask, other=-<span class="hljs-built_in">float</span>(<span class="hljs-string">&quot;inf&quot;</span>))
+
+        <span class="hljs-comment"># 计算当前分块最大值并与历史最大值合并</span>
+        tile_max = tl.<span class="hljs-built_in">max</span>(x, axis=<span class="hljs-number">1</span>)                <span class="hljs-comment"># shape: (B0,)</span>
+        m_new = tl.maximum(m, tile_max)             <span class="hljs-comment"># shape: (B0,)</span>
+
+        <span class="hljs-comment"># 在线重缩放旧分母：m - m_new &lt;= 0，保证 rescale 落在 [0, 1] 绝不溢出</span>
+        rescale = tl.exp2((m - m_new) * log2_e)     <span class="hljs-comment"># shape: (B0,)</span>
+        <span class="hljs-comment"># 以新最大值 m_new 为基准计算当前块的指数并沿列求和</span>
+        p = tl.exp2((x - m_new[:, <span class="hljs-literal">None</span>]) * log2_e)  <span class="hljs-comment"># shape: (B0, B1)</span>
+        l = l * rescale + tl.<span class="hljs-built_in">sum</span>(p, axis=<span class="hljs-number">1</span>)         <span class="hljs-comment"># shape: (B0,)</span>
+        m = m_new
+
+    <span class="hljs-comment"># 4. Pass 2：使用最终精确的 m 与 l 对各分块归一化并写回 z_ptr</span>
+    <span class="hljs-keyword">for</span> t <span class="hljs-keyword">in</span> tl.<span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, T, B1):
+        off_1 = t + tl.arange(<span class="hljs-number">0</span>, B1)                <span class="hljs-comment"># shape: (B1,)</span>
+        mask_1 = off_1 &lt; T                          <span class="hljs-comment"># shape: (B1,)</span>
+        off = off_0[:, <span class="hljs-literal">None</span>] * T + off_1[<span class="hljs-literal">None</span>, :]   <span class="hljs-comment"># shape: (B0, B1)</span>
+        mask = mask_0[:, <span class="hljs-literal">None</span>] &amp; mask_1[<span class="hljs-literal">None</span>, :]    <span class="hljs-comment"># shape: (B0, B1)</span>
+
+        x = tl.load(x_ptr + off, mask=mask, other=-<span class="hljs-built_in">float</span>(<span class="hljs-string">&quot;inf&quot;</span>))
+        z = tl.exp2((x - m[:, <span class="hljs-literal">None</span>]) * log2_e) / l[:, <span class="hljs-literal">None</span>]  <span class="hljs-comment"># shape: (B0, B1)</span>
+        tl.store(z_ptr + off, z, mask=mask)
+</code></pre>
+<p><strong>对照参考：3-Pass Safe Softmax（便于与 2-Pass 对比 HBM 读取次数）</strong></p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">softmax_3pass_kernel</span>(<span class="hljs-params">x_ptr, z_ptr, N0, N1, T, B0: tl.constexpr, B1: tl.constexpr</span>):
+    pid_0 = tl.program_id(<span class="hljs-number">0</span>)
+    log2_e = <span class="hljs-number">1.44269504</span>
+    off_0 = pid_0 * B0 + tl.arange(<span class="hljs-number">0</span>, B0)
+    mask_0 = off_0 &lt; N0
+
+    <span class="hljs-comment"># Pass 1: 仅求行最大值 m</span>
+    m = tl.full((B0,), -<span class="hljs-built_in">float</span>(<span class="hljs-string">&quot;inf&quot;</span>), dtype=tl.float32)
+    <span class="hljs-keyword">for</span> t <span class="hljs-keyword">in</span> tl.<span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, T, B1):
+        off_1 = t + tl.arange(<span class="hljs-number">0</span>, B1)
+        off = off_0[:, <span class="hljs-literal">None</span>] * T + off_1[<span class="hljs-literal">None</span>, :]
+        mask = mask_0[:, <span class="hljs-literal">None</span>] &amp; (off_1 &lt; T)[<span class="hljs-literal">None</span>, :]
+        x = tl.load(x_ptr + off, mask=mask, other=-<span class="hljs-built_in">float</span>(<span class="hljs-string">&quot;inf&quot;</span>))
+        m = tl.maximum(m, tl.<span class="hljs-built_in">max</span>(x, axis=<span class="hljs-number">1</span>))
+
+    <span class="hljs-comment"># Pass 2: 仅求指数和 l</span>
+    l = tl.zeros((B0,), dtype=tl.float32)
+    <span class="hljs-keyword">for</span> t <span class="hljs-keyword">in</span> tl.<span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, T, B1):
+        off_1 = t + tl.arange(<span class="hljs-number">0</span>, B1)
+        off = off_0[:, <span class="hljs-literal">None</span>] * T + off_1[<span class="hljs-literal">None</span>, :]
+        mask = mask_0[:, <span class="hljs-literal">None</span>] &amp; (off_1 &lt; T)[<span class="hljs-literal">None</span>, :]
+        x = tl.load(x_ptr + off, mask=mask, other=-<span class="hljs-built_in">float</span>(<span class="hljs-string">&quot;inf&quot;</span>))
+        l += tl.<span class="hljs-built_in">sum</span>(tl.exp2((x - m[:, <span class="hljs-literal">None</span>]) * log2_e), axis=<span class="hljs-number">1</span>)
+
+    <span class="hljs-comment"># Pass 3: 归一化写回</span>
+    <span class="hljs-keyword">for</span> t <span class="hljs-keyword">in</span> tl.<span class="hljs-built_in">range</span>(<span class="hljs-number">0</span>, T, B1):
+        off_1 = t + tl.arange(<span class="hljs-number">0</span>, B1)
+        off = off_0[:, <span class="hljs-literal">None</span>] * T + off_1[<span class="hljs-literal">None</span>, :]
+        mask = mask_0[:, <span class="hljs-literal">None</span>] &amp; (off_1 &lt; T)[<span class="hljs-literal">None</span>, :]
+        x = tl.load(x_ptr + off, mask=mask, other=-<span class="hljs-built_in">float</span>(<span class="hljs-string">&quot;inf&quot;</span>))
+        z = tl.exp2((x - m[:, <span class="hljs-literal">None</span>]) * log2_e) / l[:, <span class="hljs-literal">None</span>]
+        tl.store(z_ptr + off, z, mask=mask)
+</code></pre>
+<p><strong>逐行剖析与正确性检验</strong>：</p>
+<ul>
+<li>在 2-Pass 版本中，当 <code>t = 0</code>（首个分块）执行时：
+<ul>
+<li>若 <code>off_0 &lt; N0</code>（有效行），<code>tile_max</code> 为有限浮点数，因此 <code>m_new = tile_max</code>；<code>m - m_new = -inf</code>；<code>rescale = tl.exp2(-inf) = 0.0</code>；<code>l = 0.0 * 0.0 + sum(p)</code> 严格等于首块局部指数和。</li>
+<li>若 <code>B0 &gt; 1</code> 且存在 <code>off_0 &gt;= N0</code> 的填充行，该行所有加载值均为 <code>-inf</code>，虽会在该无效行内部产生 <code>(-inf) - (-inf) = NaN</code>，但 Pass 2 的 <code>tl.store(..., mask=mask)</code> 中对应行掩码恒为 <code>False</code>，绝不会写入或污染显存。</li>
+</ul>
+</li>
+<li>末块 <code>t = 192</code> 的 24 个越界列在 Pass 1 中被加载为 <code>-inf</code>，计算 <code>p = tl.exp2((-inf - m_new) * log2_e) = 0.0</code>，对 <code>l</code> 零贡献；在 Pass 2 中同样被 <code>mask</code> 阻挡，不触发越界写入。</li>
+<li>最终输出精度方面，由于 <code>exp2((x - m) * log2_e)</code> 与 <code>exp(x - m)</code> 的相对误差在 $10^{-7}$ 量级，远小于测试框架的 <code>rtol=1e-3, atol=1e-3</code> 容差。</li>
+</ul>
+</div></details>
+<h3 id="常见踩坑点与硬件性能洞察-2">常见踩坑点与硬件性能洞察</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left">朴素 1-Pass Softmax</th>
+<th style="text-align:left">3-Pass Safe Softmax</th>
+<th style="text-align:left">2-Pass Online Softmax</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">数值稳定性</td>
+<td style="text-align:left">极易上溢（FP32 $x>88.7$，FP16 $x>11.1$ 即 <code>NaN</code>）</td>
+<td style="text-align:left">完全稳定</td>
+<td style="text-align:left">完全稳定</td>
+</tr>
+<tr>
+<td style="text-align:left">每行 HBM 访存量</td>
+<td style="text-align:left">$2T$（1 读 1 写，但不可用）</td>
+<td style="text-align:left">$4T$（3 读 1 写）</td>
+<td style="text-align:left"><strong>$3T$（2 读 1 写，读取降 33%）</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">片上状态开销</td>
+<td style="text-align:left">$O(B_0)$</td>
+<td style="text-align:left">$O(B_0)$</td>
+<td style="text-align:left">$O(B_0)$（仅多维护 1 个 <code>rescale</code> 寄存器）</td>
+</tr>
+<tr>
+<td style="text-align:left">额外计算代价</td>
+<td style="text-align:left">无</td>
+<td style="text-align:left">无</td>
+<td style="text-align:left">每块多 1 次 <code>exp2</code> 与 1 次 <code>FMUL</code>（完全被 HBM 延迟掩盖）</td>
+</tr>
+</tbody>
+</table></div>
+<ol>
+<li><strong>常见编码踩坑清单</strong>：
+<ul>
+<li><strong><code>other=0.0</code> 幽灵质量 Bug</strong>：把 Puzzle 7 的 <code>other=0.0</code> 复制到 Puzzle 8，会导致所有越界槽位贡献 $e^{-m} > 0$，分母严重偏大，整行概率之和远小于 1。</li>
+<li><strong>混淆 <code>tl.max</code> 与 <code>tl.maximum</code></strong>：<code>tl.max(tensor, axis=1)</code> 是沿轴规约算子；比较两个同形状张量必须调用 <code>tl.maximum(a, b)</code>。</li>
+<li><strong>重缩放指数写反符号</strong>：将 <code>m - m_new</code> 误写成 <code>m_new - m</code> 会使指数非负，不仅数学错误，还会在 <code>m = -inf</code> 的首轮产生 <code>exp2(+inf) = +inf</code> 与 <code>0 * inf = NaN</code>。</li>
+<li><strong>忘记 Pass 2 的 <code>tl.store</code> 掩码</strong>：即使输入 <code>tl.load</code> 加了掩码，输出 <code>tl.store(z_ptr + off, z, mask=mask)</code> 若漏掉 <code>mask</code>，末块会直接越界覆盖下一行甚至非法显存地址。</li>
+</ul>
+</li>
+<li><strong>为什么 Puzzle 8 无法继续压缩到 1-Pass？以及它如何通向 Puzzle 9（FlashAttention）？</strong>
+<ul>
+<li>在独立的 Softmax 算子中，必须向 HBM 完整写出 $N_0 \times T$ 的概率矩阵 $z$。在读取完最后一个分块之前，全局的最终 $m$ 与 $l$ 尚未确定，因此已经滑过的早期分块 $x^{(0)}, x^{(1)}, \dots$ 无法提前写出最终概率——除非把整行 $T$ 全部缓存在片上 SRAM/寄存器中（当 $T$ 达到数万甚至十万上下文长度时这在硬件上不可行），否则 <strong>2-Pass 是独立长序列 Softmax 的下界</strong>。</li>
+<li>然而在 Transformer 的自注意力计算 $O = \text{softmax}(Q K^\top) V$ 中，我们<strong>并不需要把中间概率矩阵写回 HBM</strong>，只需要最终加权和 $O$！下一章的 <strong>Puzzle 9（Simple FlashAttention）</strong> 将把 Online Softmax 的同一个重缩放因子 $e^{m_{\text{old}} - m_{\text{new}}}$ 直接作用于输出累加器 $O_{\text{old}}$，从而彻底消除 Pass 2，把整套注意力规约压缩进<strong>单遍循环（1-Pass）</strong>！</li>
+</ul>
+</li>
+</ol>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../triton-p5-p6-fused-bwd/"><span class="pager-dir">← 上一章 (Part 7)</span><span class="pager-title">Triton P5–P6：融合与反向</span></a>
+        <a class="pager-card next" href="../triton-p9-flashattn/"><span class="pager-dir">下一章 (Part 9) →</span><span class="pager-title">Triton P9：FlashAttention</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#puzzle-7long-sum超长行规约求和">Puzzle 7：Long Sum（超长行规约求和）</a></li><li class="toc-h3"><a href="#原题规格与约束">原题规格与约束</a></li><li class="toc-h3"><a href="#原版可视化图解">原版可视化图解</a></li><li class="toc-h3"><a href="#索引内存与分块累加推导">索引、内存与分块累加推导</a></li><li class="toc-h3"><a href="#分步提示">分步提示</a></li><li class="toc-h3"><a href="#完整参考题解与逐行剖析">完整参考题解与逐行剖析</a></li><li class="toc-h3"><a href="#常见踩坑点与硬件性能洞察">常见踩坑点与硬件性能洞察</a></li><li class="toc-h2"><a href="#puzzle-8long-softmax超长序列在线-softmax">Puzzle 8：Long Softmax（超长序列在线 Softmax）</a></li><li class="toc-h3"><a href="#原题规格与约束-2">原题规格与约束</a></li><li class="toc-h3"><a href="#原版可视化图解-2">原版可视化图解</a></li><li class="toc-h3"><a href="#数值稳定性掩码语义与-online-softmax-完整推导">数值稳定性、掩码语义与 Online Softmax 完整推导</a></li><li class="toc-h3"><a href="#分步提示-2">分步提示</a></li><li class="toc-h3"><a href="#完整参考题解与逐行剖析-2">完整参考题解与逐行剖析</a></li><li class="toc-h3"><a href="#常见踩坑点与硬件性能洞察-2">常见踩坑点与硬件性能洞察</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GPU Puzzles × Triton Puzzles 交互精学指南 · GPU & Triton Puzzles 交互精学版</title>
+  <meta name="description" content="完整涵盖 CUDA 线程级 14 题与 Triton 块级 12 题（共 26 题），含原版图解、模拟器与完整题解" />
+  <link rel="stylesheet" href="./assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="./index.html">GPU × Triton Puzzles<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">GPU-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">Triton-Puzzles ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/gpu-triton-puzzles-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">总览与执行模型</div>
+<a class="nav-link active" href="./index.html"><span class="nav-part">P0</span><span>双轨题库全景地图</span></a>
+<div class="sidebar-group-title">GPU Puzzles (CUDA 线程级 14 题)</div>
+<a class="nav-link" href="./gpu-p1-p4-threads/"><span class="nav-part">P1</span><span>GPU P1–P4：线程与越界</span></a>
+<a class="nav-link" href="./gpu-p5-p7-blocks/"><span class="nav-part">P2</span><span>GPU P5–P7：广播与分块</span></a>
+<a class="nav-link" href="./gpu-p8-p10-shared/"><span class="nav-part">P3</span><span>GPU P8–P10：共享内存归约</span></a>
+<a class="nav-link" href="./gpu-p11-p12-conv-scan/"><span class="nav-part">P4</span><span>GPU P11–P12：卷积与前缀和</span></a>
+<a class="nav-link" href="./gpu-p13-p14-axis-matmul/"><span class="nav-part">P5</span><span>GPU P13–P14：轴归约与矩阵乘</span></a>
+<div class="sidebar-group-title">Triton Puzzles (Block 级 12 题)</div>
+<a class="nav-link" href="./triton-p1-p4-blocks/"><span class="nav-part">P6</span><span>Triton P1–P4：块级寻址</span></a>
+<a class="nav-link" href="./triton-p5-p6-fused-bwd/"><span class="nav-part">P7</span><span>Triton P5–P6：融合与反向</span></a>
+<a class="nav-link" href="./triton-p7-p8-sum-softmax/"><span class="nav-part">P8</span><span>Triton P7–P8：长规约与Softmax</span></a>
+<a class="nav-link" href="./triton-p9-flashattn/"><span class="nav-part">P9</span><span>Triton P9：FlashAttention</span></a>
+<a class="nav-link" href="./triton-p10-conv2d/"><span class="nav-part">P10</span><span>Triton P10：2D 卷积核</span></a>
+<a class="nav-link" href="./triton-p11-p12-matmul-quant/"><span class="nav-part">P11</span><span>Triton P11–P12：MatMul与量化</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 0 · 26 题交互精学版</div>
+        <h1 class="chapter-title">GPU Puzzles × Triton Puzzles 交互精学指南</h1>
+        <p class="chapter-subtitle">完整涵盖 CUDA 线程级 14 题与 Triton 块级 12 题（共 26 题），含原版图解、模拟器与完整题解</p>
+        <div class="chapter-meta">
+          <span>原仓库：<a href="https://github.com/srush/GPU-Puzzles" target="_blank" rel="noopener">srush/GPU-Puzzles ↗</a></span>
+          <span>·</span>
+          <span><a href="https://github.com/srush/Triton-Puzzles" target="_blank" rel="noopener">srush/Triton-Puzzles ↗</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>现代深度学习系统的性能天花板，本质上取决于<strong>片外高带宽显存（HBM）与片上高速存储（Shared Memory / SRAM / 寄存器）之间的数据搬运效率</strong>，以及<strong>数万个并行执行单元的指令调度与访存合并质量</strong>。停留在 PyTorch 高层算子抽象层面很难建立对这些硬件机制的直觉。</p>
+<p>本交互指南完整整合了 Sasha Rush 团队的两套经典内核编程题库——<strong>CUDA 线程级 14 题</strong>（<a href="https://github.com/srush/GPU-Puzzles">GPU-Puzzles</a>，基于 Numba CUDA）与 <strong>Triton 块级 12 题</strong>（<a href="https://github.com/srush/Triton-Puzzles">Triton-Puzzles</a>，与 Tejas Ramesh、Keren Zhou 基于 <a href="https://github.com/Deep-Learning-Profiling-Tools/triton-viz">Triton-Viz</a> 联合构建），共计 <strong>26 道从零手写内核的渐进式谜题</strong>。你将从最基础的向量加常数一路推进至共享内存并行扫描、分块矩阵乘（Tiled GEMM）、数值稳定 Online Softmax、融合 FlashAttention 以及 W4A16（INT4）位解包量化矩阵乘。</p>
+<div class="interactive-widget" data-widget="pz-roadmap"></div>
+<div class="guide-hero-grid">
+<div class="guide-card accent-blue">
+<div class="guide-card-title">14 题 CUDA 线程级 SIMT</div>
+<p>逐线程掌控 <code>threadIdx</code>、<code>blockIdx</code>、<code>cuda.shared.array</code> 与 <code>syncthreads()</code>，直面边界守卫、竞态条件、Halo 光晕加载与显存访存次数硬指标。</p>
+</div>
+<div class="guide-card accent-green">
+<div class="guide-card-title">12 题 Triton 块级 SPMD</div>
+<p>转向以 Block（Tile）为单位的向量化编程，精通 <code>tl.program_id</code>、2D 指针广播、幂次掩码 <code>mask</code>、算子融合、手写反向核、FlashAttention 与 INT4 位解包。</p>
+</div>
+<div class="guide-card accent-amber">
+<div class="guide-card-title">原版图解 + 交互硬件模拟器</div>
+<p>完整收录 Chalk 数据流图与 Triton-Viz 访存可视化截图，配合交互式边界检查器、前缀和扫描树、分块访存计算器与 FlashAttention 递推器。</p>
+</div>
+<div class="guide-card accent-red">
+<div class="guide-card-title">零 GPU 本地运行与验证</div>
+<p>深度剖析 <code>lib.py</code> 符号追踪器、<code>NUMBA_ENABLE_CUDASIM=1</code> 与 <code>TRITON_INTERPRET=1</code> 解释器机制，无需物理显卡也能本地调试全部 26 题。</p>
+</div>
+</div>
+<h2 id="双轨执行模型全景cuda-线程级-simt-vs-triton-块级-spmd">双轨执行模型全景：CUDA 线程级 SIMT vs Triton 块级 SPMD</h2>
+<p>理解这两套题库的最佳视角，是将它们视为<strong>同一套 GPU 硬件内存层次上的两种不同抽象粒度</strong>：GPU 硬件由多个流多处理器（SM）组成，每个 SM 上驻留若干线程块（Thread Block / CTA），块内线程以 32 线程一组的 Warp 按 SIMT（单指令多线程）方式锁步执行，共享同一块片上 Shared Memory（SRAM）与寄存器文件，并通过合并访存访问全局 HBM。</p>
+<ul>
+<li><strong>GPU-Puzzles（Numba CUDA）</strong>把控制权下放到<strong>单个标量线程</strong>。你编写的 <code>call(...)</code> 函数会在每个线程上独立执行一次，唯一的区别在于硬件注入的标量坐标 <code>cuda.threadIdx</code> 与 <code>cuda.blockIdx</code> 不同。你需要亲自把标量搬进共享内存、插入 <code>cuda.syncthreads()</code> 同步屏障，并手动组织规约树与分块滑窗。</li>
+<li><strong>Triton-Puzzles（OpenAI Triton）</strong>将编程单元抬升到<strong>整个程序块（Program Instance / Tile）</strong>。每个 <code>tl.program_id(axis)</code> 对应一个在 SM 上执行的 Block 级 SPMD 实例，函数内部操作的是长度为 $2^k$ 的张量块（Block Pointer 与 Block Tensor）。Shared Memory 分配、Warp 级访存合并、Bank Conflict 规避与同步屏障由 Triton 编译器自动生成；开发者聚焦于<strong>指针网格构造、越界掩码（Mask）与片上算子融合</strong>。</li>
+</ul>
+<figure class="book-figure"><img src="./assets/images/gpu/cuda.png" alt="GPU-Puzzles 标志图：3×3 彩色机器人矩阵对应一个 2D Thread Block（Coord(3, 3)）内的 9 个独立 CUDA 线程，每个线程持有唯一坐标并按 SIMT 方式并行执行同一份核函数代码" loading="lazy" /><figcaption>GPU-Puzzles 标志图：3×3 彩色机器人矩阵对应一个 2D Thread Block（Coord(3, 3)）内的 9 个独立 CUDA 线程，每个线程持有唯一坐标并按 SIMT 方式并行执行同一份核函数代码</figcaption></figure>
+<figure class="book-figure"><img src="./assets/images/triton/triton_intro_c0_0.png" alt="Triton-Puzzles 标志图：Triton 的块级 load 抽象——单个 Program 实例通过一条向量化的 tl.load 指令，将多维张量中的一个连续切片（此处为 2×4 共 8 个元素）直接载入片上寄存器块" loading="lazy" /><figcaption>Triton-Puzzles 标志图：Triton 的块级 load 抽象——单个 Program 实例通过一条向量化的 tl.load 指令，将多维张量中的一个连续切片（此处为 2×4 共 8 个元素）直接载入片上寄存器块</figcaption></figure>
+<div class="compare-grid"><div class="compare-card"><h4>CUDA 线程级 SIMT（GPU-Puzzles · 14 题）</h4>
+<ul>
+<li><strong>最小编程对象</strong>：单个标量线程（<code>threadIdx.x/y</code>），每次索引读写一个标量元素 <code>a[i]</code>。</li>
+<li><strong>并行层级</strong>：Grid（<code>blockspergrid</code>）$\to$ Block（<code>threadsperblock</code>）$\to$ Thread。</li>
+<li><strong>片上缓存管理</strong>：显式声明 <code>cuda.shared.array(TPB, numba.float32)</code>，并手动在读写阶段之间调用 <code>cuda.syncthreads()</code>。</li>
+<li><strong>越界保护方式</strong>：条件分支守卫 <code>if i &lt; size:</code>；若无守卫则触发越界访存，且绝对不能把 <code>syncthreads()</code> 放进存在线程分歧的 <code>if</code> 分支中。</li>
+<li><strong>核心训练目标</strong>：吃透线程到内存地址的双层映射、Warp 分歧、Shared Memory 同步竞态、Halo 边界加载与 Tiled GEMM 访存压缩。</li>
+</ul>
+</div>
+<div class="compare-card"><h4>Triton 块级 SPMD（Triton-Puzzles · 12 题）</h4>
+<ul>
+<li><strong>最小编程对象</strong>：单个程序实例（<code>tl.program_id(0/1/2)</code>），内部一次处理形状为 $(B_0,)$ 或 $(B_1, B_0)$ 的张量块。</li>
+<li><strong>并行层级</strong>：3D Program Grid（由 <code>triton.cdiv(N, B)</code> 向上取整确定）$\to$ 块内向量化操作（编译器自动映射为 Warp 与 Shared Memory 调度）。</li>
+<li><strong>片上缓存管理</strong>：隐式自动管理；寄存器块与 SRAM 复用由编译器完成，开发者通过 <code>for</code> 循环分块累加和 <code>tl.dot</code> 触发 Tensor Core / 矩阵乘硬件单元。</li>
+<li><strong>越界保护方式</strong>：向 <code>tl.load(ptr, mask=..., other=...)</code> 与 <code>tl.store(ptr, val, mask=...)</code> 传入布尔掩码张量；所有 <code>tl.arange</code> 尺寸必须为 $2$ 的幂。</li>
+<li><strong>核心训练目标</strong>：吃透多维行主序指针偏移广播、数值稳定掩码填充值（<code>0.0</code> vs <code>-inf</code>）、算子融合前反向核、Online Softmax / FlashAttention 与 INT4 位解包。</li>
+</ul>
+</div></div>
+<p>下表从硬件映射、语法原语与性能约束 7 个维度，给出两套体系的严格对照：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">架构维度</th>
+<th style="text-align:left">GPU-Puzzles（Numba CUDA · SIMT）</th>
+<th style="text-align:left">Triton-Puzzles（OpenAI Triton · SPMD）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>执行粒度</strong></td>
+<td style="text-align:left">单线程执行标量指令，一个 Block 内包含 <code>TPB</code> 个线程</td>
+<td style="text-align:left">单 Program 实例操作整个 Tile（如 $B_0=32$ 或 $16\times 16$ 块）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>全局坐标公式</strong></td>
+<td style="text-align:left"><code>i = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x</code>（标量）</td>
+<td style="text-align:left"><code>offs = tl.program_id(0) * B0 + tl.arange(0, B0)</code>（1D 向量）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>启动网格配置</strong></td>
+<td style="text-align:left"><code>jitfn[blockspergrid, threadsperblock](out, *inputs, *args)</code></td>
+<td style="text-align:left"><code>kernel[grid](*ptrs, **B, **nelem)</code>，<code>grid</code> 返回 3 元组</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>尺寸对齐要求</strong></td>
+<td style="text-align:left"><code>TPB</code> 为编译期常量（用于静态 Shared Memory），不强制为 $2^k$（硬件建议 32 的倍数）</td>
+<td style="text-align:left"><code>tl.arange(0, B)</code> 的长度 <code>B</code> <strong>必须为 $2$ 的幂</strong>（如 16、32、64）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>越界防线</strong></td>
+<td style="text-align:left">标量控制流 <code>if i &lt; size:</code> 拦截非法读写</td>
+<td style="text-align:left">向量化谓词 <code>mask = offs &lt; N0</code> + 填充值 <code>other=0.0</code> 或 <code>-float('inf')</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>片上共享与同步</strong></td>
+<td style="text-align:left">显式 <code>cuda.shared.array(...)</code> + 显式 <code>cuda.syncthreads()</code></td>
+<td style="text-align:left">编译器自动管理 Shared Memory 分配、流水线与块内屏障同步</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>矩阵乘原语</strong></td>
+<td style="text-align:left">线程级标量 <code>for k in range(TPB): acc += a_s[li, k] * b_s[k, lj]</code></td>
+<td style="text-align:left">块级原语 <code>tl.dot(a_block, b_block)</code>（要求块边长 $\ge 16$）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>本地教学可视化</strong></td>
+<td style="text-align:left"><code>lib.py</code>（符号追踪 + Chalk SVG 数据流图 + 每线程访存计分表）</td>
+<td style="text-align:left"><code>TRITON_INTERPRET=1</code> + <code>triton_viz</code>（3D 张量读蓝/写橙交互浏览器）</td>
+</tr>
+</tbody>
+</table></div>
+<div class="formula-card"><div class="box-label">核心映射公式：从 CUDA 标量线程索引到 Triton 向量块指针</div>
+<p>在 1D 分块（总长度 $N_0$，每块宽度 $B_0$）场景下，CUDA 线程级写法与 Triton 块级写法在数学上覆盖完全相同的全局索引集合，只是将块内循环/并行维度向量化：</p>
+<p>\[\text{CUDA 标量线程：}\quad i = \text{blockIdx}.x \cdot \text{blockDim}.x + \text{threadIdx}.x, \quad \text{guard: } i < N_0\]</p>
+<p>\[\text{Triton 块级向量：}\quad \mathbf{offs} = \text{pid}_0 \cdot B_0 + [0, 1, \dots, B_0 - 1], \quad \text{mask: } \mathbf{offs} < N_0\]</p>
+<p>推广到 2D 行主序张量（形状 $N_1 \times N_0$，行步长 $\text{stride}_1 = N_0$，列步长 $\text{stride}_0 = 1$）：</p>
+<p>\[\mathbf{ptr}_{2\text{D}} = \text{base\_ptr} + \mathbf{offs}_1[:, \text{None}] \cdot N_0 + \mathbf{offs}_0[\text{None}, :], \quad \mathbf{mask}_{2\text{D}} = (\mathbf{offs}_1[:, \text{None}] < N_1) \land (\mathbf{offs}_0[\text{None}, :] < N_0)\]</p>
+<p>注意 Triton-Puzzles 中的维度命名约定：按 PyTorch 内存最内层到最外层（从右到左），<code>N0 / B0</code> 通常对应列维（最内层连续维度），<code>N1 / B1</code> 对应行维，<code>N2 / B2</code> 对应 Batch 维（在具体题目的 <code>spec</code> 中会明确标出）。</p>
+</div>
+<h2 id="零-gpu-本地运行与可视化调试引擎深度剖析">零 GPU 本地运行与可视化调试引擎深度剖析</h2>
+<p>这两套题库之所以极具教学穿透力，核心在于它们都内置了<strong>无需物理 NVIDIA GPU 即可运行的本地执行与可视化验证引擎</strong>。在进入具体题目之前，先彻底看清底层测试框架的工作机制，能帮你瞬间读懂所有报错与可视化图表。</p>
+<h3 id="gpu-puzzles-引擎解剖upstream-gpulibpy-的符号追踪与-chalk-绘图">GPU-Puzzles 引擎解剖：<code>upstream-gpu/lib.py</code> 的符号追踪与 Chalk 绘图</h3>
+<p>在 <code>GPU-Puzzles</code> 中，每一道题都要求你编写一个高阶工厂函数 <code>def xxx_test(cuda): def call(...): ... return call</code>，而不是直接写死的 <code>@numba.cuda.jit</code>。原因在 <code>upstream-gpu/lib.py</code> 的 <code>CudaProblem</code> 类中一目了然——<strong>同一份内核代码会被注入两种截然不同的 <code>cuda</code> 对象，实现“双模运行”</strong>：</p>
+<ol>
+<li><strong>真实 GPU 数值校验模式（<code>problem.check()</code> $\to$ <code>run_cuda()</code>）</strong>：
+将真正的 <code>numba.cuda</code> 传入工厂函数，经 <code>numba.cuda.jit(fn)</code> 编译后按 <code>[blockspergrid.tuple(), threadsperblock.tuple()]</code> 启动内核，再用 <code>np.testing.assert_allclose(x, y)</code> 与 NumPy 参考规范 <code>spec(*self.inputs)</code> 比对数值。</li>
+<li><strong>纯 CPU 符号执行与可视化追踪模式（<code>problem.show()</code> $\to$ <code>run_python()</code>）</strong>：
+完全不需要 GPU！<code>run_python()</code> 在纯 Python 中用双重循环枚举所有 Block 和 Thread：<pre><code class="hljs language-python"><span class="hljs-keyword">for</span> _, block <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.blockspergrid.<span class="hljs-built_in">enumerate</span>():
+    <span class="hljs-keyword">for</span> tt, pos <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.threadsperblock.<span class="hljs-built_in">enumerate</span>():
+        <span class="hljs-comment"># 将 NumPy 输入/输出包装为符号表 Table(&quot;a&quot;, inp), Table(&quot;out&quot;, self.out)</span>
+        c = Cuda(block, <span class="hljs-variable language_">self</span>.threadsperblock, pos)
+        fn(c)(out, *a, *<span class="hljs-variable language_">self</span>.args)
+        c.finish()
+</code></pre>
+</li>
+</ol>
+<p><code>lib.py</code> 的符号追踪器包含四个精巧的设计细节，直接决定了你在写题时会遇到哪些报错和指标：</p>
+<ul>
+<li><strong><code>Coord(x, y)</code> 枚举顺序</strong>：<code>Coord.enumerate()</code> 外层遍历 <code>i in range(self.y)</code>、内层遍历 <code>j in range(self.x)</code>，依次生成 <code>Coord(j, i)</code> 及递增颜色编号 <code>tt</code>（对应图顶部的彩色机器人图标序列）。</li>
+<li><strong><code>Table</code>、<code>Scalar</code> 与 <code>ScalarHistory</code> 算符重载</strong>：
+<ul>
+<li>每次读取 <code>a[idx]</code> 时，<code>Table.__getitem__</code> 先检查维度数量和上界，再返回一个记录来源坐标的符号对象 <code>Scalar((&quot;a&quot;, *index))</code>。</li>
+<li>当你执行 <code>+</code> 或 <code>*</code> 时，<code>Scalar</code> 重载 <code>__add__</code> / <code>__mul__</code> 生成 <code>ScalarHistory</code>，把所有参与运算的源 <code>Scalar</code> 收集到 <code>inputs</code> 列表中（注意：与 Python 标量常数运算如 <code>a[i] + 10</code> 只会保留源 <code>Scalar</code>，不计入额外访存）。</li>
+<li>当你写入 <code>out[idx] = val</code> 或 <code>shared[li] = val</code> 时，<code>Table.__setitem__</code> 将 <code>(index, ScalarHistory)</code> 追加到该表的 <code>incoming</code> 列表；如果是写入字面常数（如 <code>shared[li] = 0</code>），<code>if isinstance(val, (float, int)): return</code> 会直接忽略连线记录。</li>
+</ul>
+</li>
+<li><strong><code>Shared</code>、<code>RefList</code> 与 <code>Cuda.syncthreads()</code> 的时间片快照机制</strong>：
+<ul>
+<li>调用 <code>cuda.shared.array(size, dtype)</code> 时，框架创建 <code>Table(&quot;S0&quot;, zeros)</code> 并包进 <code>RefList</code>。</li>
+<li>每次调用 <code>cuda.syncthreads()</code>，框架把上一阶段累积的 <code>incoming</code> 归档，并<strong>新建一张带撇号的新表</strong> <code>Table(&quot;S0'&quot;, array)</code> 追加到 <code>RefList.refs</code> 末尾！</li>
+<li>这就是为什么在 Chalk 生成的 SVG 数据流图中，每次 <code>syncthreads()</code> 之后共享内存都会多出一列（<code>S0'</code>、<code>S0''</code>……），并且 <code>draw_base</code> 只绘制 <code>range(1, c.rounds())</code> 的已同步表——如果你写入了 <code>shared</code> 却忘了调用 <code>cuda.syncthreads()</code>，<code>c.rounds()</code> 仍为 1，连线函数 <code>myconnect</code> 找不到目标图元，就会立刻抛出标志性断言错误：<pre><code class="hljs language-text">AssertionError: (&#x27;S0&#x27;, 0): You may be reading/writing from an un&#x27;synced array
+</code></pre>
+</li>
+</ul>
+</li>
+<li><strong>访存计分表 <code>score(results)</code></strong>：
+<code>problem.show()</code> 在绘图前会扫描 Block <code>(0, 0)</code> 中每个线程记录的所有 <code>incoming</code> 边，统计<strong>单线程最大访存次数（Max Per Thread）</strong>：
+<ul>
+<li>写入 <code>out</code> 计入 <code>Global Writes</code>，写入 <code>S*</code> 计入 <code>Shared Writes</code>；</li>
+<li>读取来源名以 <code>&quot;S&quot;</code> 开头计入 <code>Shared Reads</code>，否则计入 <code>Global Reads</code>。</li>
+<li>题目中的硬性优化目标（如 Pooling 的“1 次 Global Read”、Dot Product / 1D Conv 的“2 次 Global Read”、MatMul 硬测的“6 次 Global Read”）正是由此指标量化检验的！</li>
+</ul>
+</li>
+</ul>
+<div class="intuition-box"><div class="box-label">无 GPU 本地运行 GPU-Puzzles 技巧：NUMBA_ENABLE_CUDASIM=1</div>
+<p><code>problem.show()</code> 本身就是纯 Python 运行，在任何 CPU 机器（包括 macOS / 无显卡笔记本）上都能直接输出计分表和 Chalk 向量图。而如果你想在没有 NVIDIA GPU 的电脑上也通过 <code>problem.check()</code> 的数值校验，只需在启动 Python / Jupyter 之前设置 Numba 官方 CUDA 模拟器环境变量：</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">export</span> NUMBA_ENABLE_CUDASIM=1
+python your_gpu_puzzles.py
+</code></pre>
+<p>开启后，<code>numba.cuda.jit</code> 会在 CPU 上用多线程真实模拟所有 Block、Shared Memory 与 <code>cuda.syncthreads()</code> 语义（注意：该环境变量必须在 <code>import numba</code> 之前生效，且模拟器仅用于小尺寸教学校验，执行速度远慢于真实 GPU）。</p>
+</div>
+<h3 id="triton-puzzles-引擎解剖tritoninterpret1-解释器与-tritonviz-可视化">Triton-Puzzles 引擎解剖：<code>TRITON_INTERPRET=1</code> 解释器与 <code>triton_viz</code> 可视化</h3>
+<p><code>Triton-Puzzles</code> 的一大设计亮点是<strong>全程不依赖物理 GPU</strong>：它直接运行在 Triton 的 CPU 解释器模式（<code>TRITON_INTERPRET=1</code>）之上，并结合 <code>triton_viz</code> 拦截内核中的每一次 <code>tl.load</code> 与 <code>tl.store</code> 操作，同时完成<strong>数值正确性校验、越界访问审计与 3D 交互可视化</strong>。</p>
+<p>来看官方 Notebook Cell 3 中核心测试脚手架 <code>test(...)</code> 的完整数据流：</p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">test</span>(<span class="hljs-params">puzzle, puzzle_spec, nelem={}, B={<span class="hljs-string">&quot;B0&quot;</span>: <span class="hljs-number">32</span>}, viz=<span class="hljs-literal">True</span></span>):
+    <span class="hljs-comment"># 1. 自动补全缺省块大小（N1 -&gt; B1=32, N2 -&gt; B2=32）</span>
+    B = <span class="hljs-built_in">dict</span>(B)
+    <span class="hljs-keyword">if</span> <span class="hljs-string">&quot;N1&quot;</span> <span class="hljs-keyword">in</span> nelem <span class="hljs-keyword">and</span> <span class="hljs-string">&quot;B1&quot;</span> <span class="hljs-keyword">not</span> <span class="hljs-keyword">in</span> B:
+        B[<span class="hljs-string">&quot;B1&quot;</span>] = <span class="hljs-number">32</span>
+    <span class="hljs-keyword">if</span> <span class="hljs-string">&quot;N2&quot;</span> <span class="hljs-keyword">in</span> nelem <span class="hljs-keyword">and</span> <span class="hljs-string">&quot;B2&quot;</span> <span class="hljs-keyword">not</span> <span class="hljs-keyword">in</span> B:
+        B[<span class="hljs-string">&quot;B2&quot;</span>] = <span class="hljs-number">32</span>
+
+    <span class="hljs-comment"># 2. 通过 inspect + jaxtyping 类型标注自动推导每个输入张量与输出 z_ptr 的形状和 dtype</span>
+    signature = inspect.signature(puzzle_spec)
+    <span class="hljs-comment"># Float32 -&gt; torch.rand(*shape) - 0.5；Int32 -&gt; torch.randint(-100000, 100000, shape)</span>
+
+    <span class="hljs-comment"># 3. 构造 3D Program Grid（每个维度使用 triton.cdiv 向上取整）</span>
+    grid = <span class="hljs-keyword">lambda</span> meta: (
+        triton.cdiv(nelem[<span class="hljs-string">&quot;N0&quot;</span>], meta[<span class="hljs-string">&quot;B0&quot;</span>]),
+        triton.cdiv(nelem.get(<span class="hljs-string">&quot;N1&quot;</span>, <span class="hljs-number">1</span>), meta.get(<span class="hljs-string">&quot;B1&quot;</span>, <span class="hljs-number">1</span>)),
+        triton.cdiv(nelem.get(<span class="hljs-string">&quot;N2&quot;</span>, <span class="hljs-number">1</span>), meta.get(<span class="hljs-string">&quot;B2&quot;</span>, <span class="hljs-number">1</span>)),
+    )
+
+    <span class="hljs-comment"># 4. 在 triton_viz 追踪器下执行内核并校验结果与非法越界访问</span>
+    triton_viz.trace(<span class="hljs-string">&quot;tracer&quot;</span>)(puzzle)[grid](*tt_args, **B, **nelem)
+    <span class="hljs-keyword">match</span> = torch.allclose(z, puzzle_spec(*tt_args[:-<span class="hljs-number">1</span>]), rtol=<span class="hljs-number">1e-3</span>, atol=<span class="hljs-number">1e-3</span>)
+</code></pre>
+<p>这里的 <code>grid</code> 计算公式是理解后续全部 12 道 Triton 谜题的基石：</p>
+<p>\[\text{grid}_d = \left\lceil \frac{N_d}{B_d} \right\rceil = \text{triton.cdiv}(N_d, B_d) = \frac{N_d + B_d - 1}{B_d} \quad (d \in \{0, 1, 2\})\]</p>
+<p>在正式进入 Puzzle 1 前，原版教材（Cells 4–11）用 4 个极简热身内核示范了 Triton 的核心内存原语与 <code>triton_viz</code> 的界面读法：</p>
+<h4>热身 1：1D 掩码加载 <code>tl.load</code> 与 <code>triton_viz</code> 隧道启动</h4>
+<pre><code class="hljs language-python"><span class="hljs-meta">@triton_viz.trace(<span class="hljs-params"><span class="hljs-string">&quot;tracer&quot;</span></span>)</span>
+<span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">demo</span>(<span class="hljs-params">x_ptr</span>):
+    <span class="hljs-built_in">range</span> = tl.arange(<span class="hljs-number">0</span>, <span class="hljs-number">8</span>)
+    <span class="hljs-comment"># 在 TRITON_INTERPRET=1 解释器模式下可以直接使用 Python print 调试！</span>
+    <span class="hljs-built_in">print</span>(<span class="hljs-built_in">range</span>)
+    x = tl.load(x_ptr + <span class="hljs-built_in">range</span>, <span class="hljs-built_in">range</span> &lt; <span class="hljs-number">5</span>, <span class="hljs-number">0</span>)
+    <span class="hljs-built_in">print</span>(x)
+
+demo[(<span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>)](torch.ones(<span class="hljs-number">4</span>, <span class="hljs-number">3</span>))
+triton_viz_launch()
+</code></pre>
+<p>注意两点硬件语义：</p>
+<ol>
+<li><strong>所有 Triton 块维度都必须是 $2$ 的幂</strong>（例如这里用 <code>tl.arange(0, 8)</code> 而不能用 <code>tl.arange(0, 5)</code>），因此必须传入掩码 <code>mask = range &lt; 5</code> 与填充值 <code>other = 0</code>，将后 3 个越界槽位安全屏蔽并填 <code>0</code>，终端打印结果正是 <code>[1. 1. 1. 1. 1. 0. 0. 0.]</code>。</li>
+<li><code>x_ptr</code> 指向的是底层的 1D 线性存储地址。对于形状为 <code>(4, 3)</code> 的行主序（Row-Major）PyTorch 张量，连续偏移 <code>0..4</code> 会依次跨越第 0 行的 3 个元素与第 1 行的前 2 个元素。</li>
+</ol>
+<figure class="book-figure"><img src="./assets/images/triton/triton_introduction_c4_0.png" alt="triton-viz 在 Colab 终端中的启动日志：顶部清晰打印了 Triton 解释器内的 range 与掩码加载后的 x 数值，红框标出需要点击访问的 Cloudflare tunnel URL（本地运行可改用 triton_viz.launch(share=False) 访问 127.0.0.1:8000）" loading="lazy" /><figcaption>triton-viz 在 Colab 终端中的启动日志：顶部清晰打印了 Triton 解释器内的 range 与掩码加载后的 x 数值，红框标出需要点击访问的 Cloudflare tunnel URL（本地运行可改用 triton_viz.launch(share=False) 访问 127.0.0.1:8000）</figcaption></figure>
+<figure class="book-figure"><img src="./assets/images/triton/triton_introduction_c4_1.png" alt="triton-viz Kernel Explorer 对 1D tl.load 的 3D 访存可视化：输入张量形状为 4×3（A: 4, B: 3），蓝色立方体代表被 mask = range &lt; 5 实际读取的前 5 个行主序元素，灰色代表被掩码屏蔽未读取的元素；左侧面板可切换 Program ID 滑块并高亮对应代码行" loading="lazy" /><figcaption>triton-viz Kernel Explorer 对 1D tl.load 的 3D 访存可视化：输入张量形状为 4×3（A: 4, B: 3），蓝色立方体代表被 mask = range &lt; 5 实际读取的前 5 个行主序元素，灰色代表被掩码屏蔽未读取的元素；左侧面板可切换 Program ID 滑块并高亮对应代码行</figcaption></figure>
+<h4>热身 2：利用广播构造 2D 指针网格与双维掩码</h4>
+<p>要读取 2D 子块（例如从 <code>4×4</code> 矩阵读取前 <code>4×3</code> 区域），先构造列向量 <code>i_range</code>（形状 $8\times 1$）与行向量 <code>j_range</code>（形状 $1\times 4$），再乘以行步长 <code>4</code> 相加得到 $8\times 4$ 的指针偏移矩阵，并用按位与 <code>&amp;</code> 组合双维掩码：</p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@triton_viz.trace(<span class="hljs-params"><span class="hljs-string">&quot;tracer&quot;</span></span>)</span>
+<span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">demo</span>(<span class="hljs-params">x_ptr</span>):
+    i_range = tl.arange(<span class="hljs-number">0</span>, <span class="hljs-number">8</span>)[:, <span class="hljs-literal">None</span>]
+    j_range = tl.arange(<span class="hljs-number">0</span>, <span class="hljs-number">4</span>)[<span class="hljs-literal">None</span>, :]
+    <span class="hljs-built_in">range</span> = i_range * <span class="hljs-number">4</span> + j_range
+    <span class="hljs-built_in">print</span>(<span class="hljs-built_in">range</span>)
+    x = tl.load(x_ptr + <span class="hljs-built_in">range</span>, (i_range &lt; <span class="hljs-number">4</span>) &amp; (j_range &lt; <span class="hljs-number">3</span>), <span class="hljs-number">0</span>)
+    <span class="hljs-built_in">print</span>(x)
+
+demo[(<span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>)](torch.ones(<span class="hljs-number">4</span>, <span class="hljs-number">4</span>))
+</code></pre>
+<h4>热身 3：1D 掩码写回 <code>tl.store</code>（在 <code>triton-viz</code> 中高亮为橙色）</h4>
+<p><code>tl.store(ptr, value, mask)</code> 的参数顺序与 <code>tl.load</code> 对称（注意第 2 个参数是要写入的值，第 3 个参数才是 <code>mask</code>）。在 <code>triton-viz</code> 中，<strong>读操作（Load）用蓝色表示，写操作（Store）用橙色表示</strong>：</p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@triton_viz.trace(<span class="hljs-params"><span class="hljs-string">&quot;tracer&quot;</span></span>)</span>
+<span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">demo</span>(<span class="hljs-params">z_ptr</span>):
+    <span class="hljs-built_in">range</span> = tl.arange(<span class="hljs-number">0</span>, <span class="hljs-number">8</span>)
+    z = tl.store(z_ptr + <span class="hljs-built_in">range</span>, <span class="hljs-number">10</span>, <span class="hljs-built_in">range</span> &lt; <span class="hljs-number">5</span>)
+
+z = torch.ones(<span class="hljs-number">4</span>, <span class="hljs-number">3</span>)
+demo[(<span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>)](z)
+<span class="hljs-built_in">print</span>(z)
+</code></pre>
+<figure class="book-figure"><img src="./assets/images/triton/triton_introduction_c8_0.png" alt="triton-viz Kernel Explorer 对 tl.store(z_ptr + range, 10, range &lt; 5) 的可视化：4×3 张量中前 5 个被实际写入数值 10 的元素高亮为橙色，其余 7 个受掩码保护保持原值 1 的元素为灰色" loading="lazy" /><figcaption>triton-viz Kernel Explorer 对 tl.store(z_ptr + range, 10, range &lt; 5) 的可视化：4×3 张量中前 5 个被实际写入数值 10 的元素高亮为橙色，其余 7 个受掩码保护保持原值 1 的元素为灰色</figcaption></figure>
+<h4>热身 4：使用 <code>tl.program_id(0)</code> 跨多个 Program Block 并行切片</h4>
+<p>单个 Block 能加载的元素数量受限于片上寄存器与 SRAM 容量。处理更大张量（如 <code>2×4×4</code> 共 32 个元素）时，需启动多个 Program 实例（如 <code>grid=(3, 1, 1)</code>），每个实例根据 <code>pid = tl.program_id(0)</code> 计算各自的基址偏移 <code>pid * 8</code>：</p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@triton_viz.trace(<span class="hljs-params"><span class="hljs-string">&quot;tracer&quot;</span></span>)</span>
+<span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">demo</span>(<span class="hljs-params">x_ptr</span>):
+    pid = tl.program_id(<span class="hljs-number">0</span>)
+    <span class="hljs-built_in">range</span> = tl.arange(<span class="hljs-number">0</span>, <span class="hljs-number">8</span>) + pid * <span class="hljs-number">8</span>
+    x = tl.load(x_ptr + <span class="hljs-built_in">range</span>, <span class="hljs-built_in">range</span> &lt; <span class="hljs-number">20</span>)
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Print for each&quot;</span>, pid, x)
+
+x = torch.ones(<span class="hljs-number">2</span>, <span class="hljs-number">4</span>, <span class="hljs-number">4</span>)
+demo[(<span class="hljs-number">3</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>)](x)
+</code></pre>
+<p>此时 <code>pid=0</code> 负责 <code>[0..7]</code>，<code>pid=1</code> 负责 <code>[8..15]</code>，<code>pid=2</code> 负责 <code>[16..19]</code>（后 4 位被 <code>range &lt; 20</code> 屏蔽）。在 <code>triton-viz</code> 左侧的 <code>Program IDs</code> 面板拖动 <code>X</code> 滑块，即可逐个检查每个 Block 的内存访问足迹。</p>
+<div class="formula-card"><div class="box-label">本地一键环境准备（无 GPU 亦可完整运行）</div>
+<pre><code class="hljs language-bash"><span class="hljs-comment"># 1. GPU-Puzzles 本地配置（使用 Numba CPU CUDA 模拟器跑通 check()，show() 本身纯 Python）</span>
+pip install numba numpy colour git+https://github.com/danoneata/chalk@srush-patch-1
+<span class="hljs-built_in">export</span> NUMBA_ENABLE_CUDASIM=1
+
+<span class="hljs-comment"># 2. Triton-Puzzles 本地配置（强制开启 Triton CPU 解释器 + 本地 Flask 可视化）</span>
+pip install torch triton jaxtyping git+https://github.com/Deep-Learning-Profiling-Tools/triton-viz
+<span class="hljs-built_in">export</span> TRITON_INTERPRET=1
+<span class="hljs-comment"># 本地运行可视化时，将 Notebook 中的 triton_viz.launch(share=True) 改为 triton_viz.launch(share=False)</span>
+</code></pre>
+</div>
+<h2 id="26-题双轨完整课程大纲与章节直达索引">26 题双轨完整课程大纲与章节直达索引</h2>
+<p>下表汇总了全部 <strong>14 道 GPU Puzzles</strong> 与 <strong>12 道 Triton Puzzles</strong> 的精确题号、函数入口、张量规格、核心硬件/算法考点以及对应精讲章节的直达链接。建议初学者按顺序先通关 GPU P1–P14 建立底层硬件直觉，再进入 Triton P1–P12 体会块级抽象的表达力与高性能算子工程；也可以对照同一算法（如 1D/2D 卷积、归约求和、分块矩阵乘）双轨互参。</p>
+<h3 id="轨道-agpu-puzzlescuda-线程级-simt-14-题">轨道 A：GPU Puzzles（CUDA 线程级 SIMT · 14 题）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">题号</th>
+<th style="text-align:left">题目名称</th>
+<th style="text-align:left">核心函数与测试规格</th>
+<th style="text-align:left">核心硬件与算法考点</th>
+<th style="text-align:left">对应章节</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>GPU P1</strong></td>
+<td style="text-align:left">Map</td>
+<td style="text-align:left"><code>map_test</code> · $N=4$，<code>TPB=(4,1)</code></td>
+<td style="text-align:left">单块 1D <code>cuda.threadIdx.x</code> 线程索引与标量映射</td>
+<td style="text-align:left"><a href="gpu-p1-p4-threads/">Part 1 · 线程与越界</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P2</strong></td>
+<td style="text-align:left">Zip</td>
+<td style="text-align:left"><code>zip_test</code> · $N=4$，<code>TPB=(4,1)</code></td>
+<td style="text-align:left">双输入张量 <code>a, b</code> 逐位置对齐读取与写入</td>
+<td style="text-align:left"><a href="gpu-p1-p4-threads/">Part 1 · 线程与越界</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P3</strong></td>
+<td style="text-align:left">Guards</td>
+<td style="text-align:left"><code>map_guard_test</code> · $N=4$，<code>TPB=(8,1)</code></td>
+<td style="text-align:left">线程数大于元素数时的边界守卫 <code>if local_i &lt; size</code></td>
+<td style="text-align:left"><a href="gpu-p1-p4-threads/">Part 1 · 线程与越界</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P4</strong></td>
+<td style="text-align:left">Map 2D</td>
+<td style="text-align:left"><code>map_2D_test</code> · $2\times 2$，<code>TPB=(3,3)</code></td>
+<td style="text-align:left">2D 线程索引 <code>threadIdx.x/y</code> 与双维联合越界守卫</td>
+<td style="text-align:left"><a href="gpu-p1-p4-threads/">Part 1 · 线程与越界</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P5</strong></td>
+<td style="text-align:left">Broadcast</td>
+<td style="text-align:left"><code>broadcast_test</code> · <code>a:(2,1), b:(1,2)</code>，<code>TPB=(3,3)</code></td>
+<td style="text-align:left">2D 线程网格实现列向量与行向量外积广播相加</td>
+<td style="text-align:left"><a href="gpu-p5-p7-blocks/">Part 2 · 广播与分块</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P6</strong></td>
+<td style="text-align:left">Blocks</td>
+<td style="text-align:left"><code>map_block_test</code> · $N=9$，<code>Grid=(3,1), TPB=(4,1)</code></td>
+<td style="text-align:left">1D 二级全局坐标 <code>blockIdx.x * blockDim.x + threadIdx.x</code></td>
+<td style="text-align:left"><a href="gpu-p5-p7-blocks/">Part 2 · 广播与分块</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P7</strong></td>
+<td style="text-align:left">Blocks 2D</td>
+<td style="text-align:left"><code>map_block2D_test</code> · $5\times 5$，<code>Grid=(2,2), TPB=(3,3)</code></td>
+<td style="text-align:left">2D Grid × 2D Block 全局坐标映射与尾部块越界裁剪</td>
+<td style="text-align:left"><a href="gpu-p5-p7-blocks/">Part 2 · 广播与分块</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P8</strong></td>
+<td style="text-align:left">Shared</td>
+<td style="text-align:left"><code>shared_test</code> · $N=8$，<code>Grid=(2,1), TPB=(4,1)</code></td>
+<td style="text-align:left"><code>cuda.shared.array(TPB, float32)</code> 静态分配与 <code>syncthreads()</code></td>
+<td style="text-align:left"><a href="gpu-p8-p10-shared/">Part 3 · 共享内存归约</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P9</strong></td>
+<td style="text-align:left">Pooling</td>
+<td style="text-align:left"><code>pool_test</code> · $N=8$，<code>TPB=(8,1)</code></td>
+<td style="text-align:left">3 元素滑动窗口求和，每线程严格 1 次 Global Read</td>
+<td style="text-align:left"><a href="gpu-p8-p10-shared/">Part 3 · 共享内存归约</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P10</strong></td>
+<td style="text-align:left">Dot Product</td>
+<td style="text-align:left"><code>dot_test</code> · $N=8$，<code>TPB=(8,1)</code></td>
+<td style="text-align:left">共享内存逐元素乘积缓存与单线程汇聚（2 读 1 写）</td>
+<td style="text-align:left"><a href="gpu-p8-p10-shared/">Part 3 · 共享内存归约</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P11</strong></td>
+<td style="text-align:left">1D Convolution</td>
+<td style="text-align:left"><code>conv_test</code> · Test1 <code>6/3</code>，Test2 <code>15/4</code>，<code>TPB=8</code></td>
+<td style="text-align:left">共享内存 Halo 光晕区跨块预加载与卷积核缓存（2 读 1 写）</td>
+<td style="text-align:left"><a href="gpu-p11-p12-conv-scan/">Part 4 · 卷积与前缀和</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P12</strong></td>
+<td style="text-align:left">Prefix Sum</td>
+<td style="text-align:left"><code>sum_test</code> · Test1 <code>N=8</code>，Test2 <code>N=15</code>，<code>TPB=8</code></td>
+<td style="text-align:left">共享内存 $O(\log \text{TPB})$ 并行扫描树与防死锁屏障放置</td>
+<td style="text-align:left"><a href="gpu-p11-p12-conv-scan/">Part 4 · 卷积与前缀和</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P13</strong></td>
+<td style="text-align:left">Axis Sum</td>
+<td style="text-align:left"><code>axis_sum_test</code> · <code>BATCH=4, SIZE=6</code>，<code>Grid=(1,4), TPB=(8,1)</code></td>
+<td style="text-align:left">沿 <code>blockIdx.y</code> 批次并行 + 块内树形规约与越界零填充</td>
+<td style="text-align:left"><a href="gpu-p13-p14-axis-matmul/">Part 5 · 轴归约与矩阵乘</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU P14</strong></td>
+<td style="text-align:left">Matrix Multiply</td>
+<td style="text-align:left"><code>mm_oneblock_test</code> · Test1 <code>2×2</code>，Test2 <code>8×8</code>，<code>TPB=3</code></td>
+<td style="text-align:left">2D 分块滑窗 GEMM、双 <code>syncthreads()</code> 与 6 次 Global Read 极限</td>
+<td style="text-align:left"><a href="gpu-p13-p14-axis-matmul/">Part 5 · 轴归约与矩阵乘</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="轨道-btriton-puzzlesblock-级-spmd-12-题">轨道 B：Triton Puzzles（Block 级 SPMD · 12 题）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">题号</th>
+<th style="text-align:left">题目名称</th>
+<th style="text-align:left">核心函数与测试规格</th>
+<th style="text-align:left">核心硬件与算法考点</th>
+<th style="text-align:left">对应章节</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Triton P1</strong></td>
+<td style="text-align:left">Constant Add</td>
+<td style="text-align:left"><code>add_kernel</code> · <code>N0=32, B0=32</code></td>
+<td style="text-align:left">单 Block <code>tl.arange</code>、<code>tl.load</code> 与 <code>tl.store</code> 基本流水</td>
+<td style="text-align:left"><a href="triton-p1-p4-blocks/">Part 6 · 块级寻址</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Triton P2</strong></td>
+<td style="text-align:left">Constant Add Block</td>
+<td style="text-align:left"><code>add_mask2_kernel</code> · <code>N0=200, B0=32</code></td>
+<td style="text-align:left">1D <code>tl.program_id(0)</code> 切块与 <code>mask = offs &lt; N0</code> 尾部防越界</td>
+<td style="text-align:left"><a href="triton-p1-p4-blocks/">Part 6 · 块级寻址</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Triton P3</strong></td>
+<td style="text-align:left">Outer Vector Add</td>
+<td style="text-align:left"><code>add_vec_kernel</code> · <code>N0=32, N1=32</code></td>
+<td style="text-align:left">2D 广播 <code>x[None,:] + y[:,None]</code> 与行主序偏移 <code>j*N0 + i</code></td>
+<td style="text-align:left"><a href="triton-p1-p4-blocks/">Part 6 · 块级寻址</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Triton P4</strong></td>
+<td style="text-align:left">Outer Vector Add Block</td>
+<td style="text-align:left"><code>add_vec_block_kernel</code> · <code>N0=100, N1=90</code></td>
+<td style="text-align:left">双轴 <code>program_id(0/1)</code> 分块与 2D 联合掩码 <code>&amp;</code> 构造</td>
+<td style="text-align:left"><a href="triton-p1-p4-blocks/">Part 6 · 块级寻址</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Triton P5</strong></td>
+<td style="text-align:left">Fused Outer Multiplication</td>
+<td style="text-align:left"><code>mul_relu_block_kernel</code> · <code>N0=100, N1=90</code></td>
+<td style="text-align:left">外积乘与 <code>tl.where(val &gt; 0, val, 0)</code> 片上 ReLU 算子融合</td>
+<td style="text-align:left"><a href="triton-p5-p6-fused-bwd/">Part 7 · 融合与反向</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Triton P6</strong></td>
+<td style="text-align:left">Fused Outer Mul - Backwards</td>
+<td style="text-align:left"><code>mul_relu_block_back_kernel</code> · <code>x:(90,100), y:(90), dz:(90,100)</code></td>
+<td style="text-align:left">链式法则手写融合反向核：按前向符号门控梯度 <code>dx</code></td>
+<td style="text-align:left"><a href="triton-p5-p6-fused-bwd/">Part 7 · 融合与反向</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Triton P7</strong></td>
+<td style="text-align:left">Long Sum</td>
+<td style="text-align:left"><code>sum_kernel</code> · <code>x:(4,200)</code>，<code>B0=1, B1=32, T=200</code></td>
+<td style="text-align:left">沿超长序列维 <code>T</code> 的分块 <code>for</code> 循环与 <code>tl.sum</code> 片上累加</td>
+<td style="text-align:left"><a href="triton-p7-p8-sum-softmax/">Part 8 · 长规约与 Softmax</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Triton P8</strong></td>
+<td style="text-align:left">Long Softmax</td>
+<td style="text-align:left"><code>softmax_kernel</code> · <code>x:(4,200)</code>，<code>B0=1, B1=32, T=200</code></td>
+<td style="text-align:left">数值稳定减最大值、<code>tl.exp2</code> 换底与 2-Pass Online Softmax</td>
+<td style="text-align:left"><a href="triton-p7-p8-sum-softmax/">Part 8 · 长规约与 Softmax</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Triton P9</strong></td>
+<td style="text-align:left">Simple FlashAttention</td>
+<td style="text-align:left"><code>flashatt_kernel</code> · <code>q,k,v:(200,)</code>，<code>B0=64, T=200</code></td>
+<td style="text-align:left">单循环 Online Softmax 递推重缩放、免写回 $O(T^2)$ 注意力矩阵</td>
+<td style="text-align:left"><a href="triton-p9-flashattn/">Part 9 · FlashAttention</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Triton P10</strong></td>
+<td style="text-align:left">Two Dimensional Convolution</td>
+<td style="text-align:left"><code>conv2d_kernel</code> · <code>x:(4,8,8), k:(4,4)</code>，<code>B0=1</code></td>
+<td style="text-align:left">2D 滑窗四维/二维偏移构造、越界零填充掩码与卷积核广播</td>
+<td style="text-align:left"><a href="triton-p10-conv2d/">Part 10 · 2D 卷积核</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Triton P11</strong></td>
+<td style="text-align:left">Matrix Multiplication</td>
+<td style="text-align:left"><code>dot_kernel</code> · <code>x,y:(4,32,32)</code>，<code>B0=B1=B_MID=16, B2=1</code></td>
+<td style="text-align:left">3D 批处理 Grid、沿 <code>MID</code> 维分块循环与 <code>tl.dot</code> 矩阵乘累加</td>
+<td style="text-align:left"><a href="triton-p11-p12-matmul-quant/">Part 11 · MatMul 与量化</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Triton P12</strong></td>
+<td style="text-align:left">Quantized Matrix Mult</td>
+<td style="text-align:left"><code>quant_dot_kernel</code> · <code>W:int32(32,8), act:(64,32)</code>，<code>FPINT=8, GROUP=8</code></td>
+<td style="text-align:left">INT4 位打包解包（<code>&gt;&gt;</code> 与 <code>&amp; 0xF</code>）、分组反量化与融合 GEMM</td>
+<td style="text-align:left"><a href="triton-p11-p12-matmul-quant/">Part 11 · MatMul 与量化</a></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="入门方向自检orientation-checks">入门方向自检（Orientation Checks）</h2>
+<p>在正式开始写第一行内核之前，花两分钟检验自己是否已经建立起 CUDA 与 Triton 执行模型的关键心智边界：</p>
+<details class="problem-details"><summary>自检 1：处理长度 N0=200、块大小 B0=32 的 1D 张量时，CUDA 与 Triton 各自需要启动多少个 Block？为什么二者都不能省略越界检查？</summary><div class="details-body"><ol>
+<li><strong>Block 数量完全相同</strong>：向上取整 $\lceil 200 / 32 \rceil = 7$ 个 Block（<code>triton.cdiv(200, 32) == 7</code>），共覆盖 $7 \times 32 = 224$ 个槽位。</li>
+<li><strong>尾部越界槽位</strong>：前 6 个 Block（索引 <code>0..191</code>）完全在有效范围内；第 7 个 Block（<code>blockIdx.x == 6</code> / <code>pid_0 == 6</code>）覆盖全局索引 <code>192..223</code>，其中 <code>200..223</code> 共 <strong>24 个槽位超出数组边界</strong>。</li>
+<li><strong>两套框架的防越界手段</strong>：
+<ul>
+<li>在 <strong>CUDA（GPU-Puzzles）</strong> 中，必须用标量条件守卫 <code>if i &lt; size:</code> 阻止 <code>threadIdx.x &gt;= 8</code> 的 24 个线程访问 <code>a[i]</code> 与 <code>out[i]</code>；且若后续还要调用 <code>cuda.syncthreads()</code>，<strong>绝对不能把 <code>syncthreads()</code> 放进该 <code>if</code> 分支里</strong>，否则被跳过的线程永远无法到达屏障，在真实 GPU 上造成整个 Block 死锁。</li>
+<li>在 <strong>Triton（Triton-Puzzles）</strong> 中，由于 <code>tl.arange(0, 32)</code> 长度固定为 2 的幂，无法把第 7 个 Block 缩小为 8 个元素，必须通过 <code>mask = offs &lt; N0</code> 传给 <code>tl.load(..., mask=mask, other=...)</code> 和 <code>tl.store(..., mask=mask)</code>。更重要的是：<strong><code>other</code> 必须选对该算子的数学单位元</strong>——做求和/卷积/矩阵乘时填 <code>0.0</code>，而做 Softmax 求最大值时必须填 <code>-float('inf')</code>（否则全负数输入下的 <code>0.0</code> 会污染 <code>tl.max</code>！）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自检 2：在无 GPU 调试中，为什么 lib.py 能抓出漏写 syncthreads()，而 triton_viz 能抓出无效内存访问与维度错误？</summary><div class="details-body"><ol>
+<li><strong><code>lib.py</code> 的符号时间片机制</strong>：
+<code>lib.py</code> 并非直接做数值计算，而是把共享内存 <code>shared</code> 包装为版本化的 <code>RefList</code>。线程写入的是当前表 <code>S0</code>，而绘图函数 <code>draw_base</code> 只渲染经过 <code>cuda.syncthreads()</code> 推进版本后的 <code>S0', S0'', ...</code>。如果某个线程往共享内存写入后没有调用 <code>syncthreads()</code>，直接去读或结束核函数，目标表 <code>S0</code> 不在已同步图元集合中，<code>myconnect</code> 会立即抛出 <code>You may be reading/writing from an un'synced array</code> 断言错误，同时 <code>Table.__getitem__ / __setitem__</code> 会校验下标维度与上界。</li>
+<li><strong><code>TRITON_INTERPRET=1</code> + <code>triton_viz</code> 的追踪拦截机制</strong>：
+<code>triton_viz.trace(&quot;tracer&quot;)</code> 在解释器逐个 Program 实例执行时，对每一次 <code>tl.load</code> 与 <code>tl.store</code> 计算实际生效（<code>mask == True</code>）的字节地址集合，并与底层 PyTorch 张量的合法内存区间比对。若漏写 <code>mask</code> 或行主序步长（如把 <code>j * N0 + i</code> 写反为 <code>j * N1 + i</code>）导致任意有效掩码位落在张量边界外，<code>triton_viz</code> 会立即将其标记为 <code>Invalid Access</code> 并在 3D 视图中暴露错位的蓝/橙块。此外，解释器模式还允许直接在内核内使用 <code>print(...)</code> 实时打印任意块的偏移量、掩码和中间张量值。</li>
+</ol>
+</div></details>
+<div class="next-section"><p>下一章：<a href="gpu-p1-p4-threads/">Part 1 · GPU Puzzles 1–4：Map、Zip、Guards 与 2D 线程索引 →</a></p>
+</div>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <div></div>
+        <a class="pager-card next" href="./gpu-p1-p4-threads/"><span class="pager-dir">下一章 (Part 1) →</span><span class="pager-title">GPU P1–P4：线程与越界</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#双轨执行模型全景cuda-线程级-simt-vs-triton-块级-spmd">双轨执行模型全景：CUDA 线程级 SIMT vs Triton 块级 SPMD</a></li><li class="toc-h2"><a href="#零-gpu-本地运行与可视化调试引擎深度剖析">零 GPU 本地运行与可视化调试引擎深度剖析</a></li><li class="toc-h3"><a href="#gpu-puzzles-引擎解剖upstream-gpulibpy-的符号追踪与-chalk-绘图">GPU-Puzzles 引擎解剖：upstream-gpu/lib.py 的符号追踪与 Chalk 绘图</a></li><li class="toc-h3"><a href="#triton-puzzles-引擎解剖tritoninterpret1-解释器与-tritonviz-可视化">Triton-Puzzles 引擎解剖：TRITON_INTERPRET=1 解释器与 triton_viz 可视化</a></li><li class="toc-h2"><a href="#26-题双轨完整课程大纲与章节直达索引">26 题双轨完整课程大纲与章节直达索引</a></li><li class="toc-h3"><a href="#轨道-agpu-puzzlescuda-线程级-simt-14-题">轨道 A：GPU Puzzles（CUDA 线程级 SIMT · 14 题）</a></li><li class="toc-h3"><a href="#轨道-btriton-puzzlesblock-级-spmd-12-题">轨道 B：Triton Puzzles（Block 级 SPMD · 12 题）</a></li><li class="toc-h2"><a href="#入门方向自检orientation-checks">入门方向自检（Orientation Checks）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="./assets/app.js"></script>
+  <script src="./assets/widgets.js"></script>
+</body>
+</html>
